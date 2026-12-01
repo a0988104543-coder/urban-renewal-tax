@@ -42,6 +42,9 @@ td.n,th.n{text-align:right;white-space:nowrap}
 .owner .head input.name{font-weight:600;font-size:15px;width:160px}
 .warn{color:var(--warn);font-size:13px;margin:4px 0}
 .bad{color:var(--bad)}
+.winfo{color:#777;font-size:13px;margin:4px 0}
+.wi{color:#999}
+.door{font-weight:700}
 .tot td{font-weight:600;background:#f3f7f7}
 .grp{background:#e8f0f0;font-weight:600}
 .det{font-size:12px;color:#555;white-space:pre-line}
@@ -184,9 +187,14 @@ small.ref{color:#888}
 <!-- ③ 個人試算 -->
 <section class="page" id="p3">
   <div class="card noprint" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
-    <label class="f" style="min-width:260px">所有權人<select id="pickOwner" onchange="renderPerson()"></select></label>
-    <button onclick="printDocs([$('pickOwner').value])">🖨 列印說明文件（A4／存 PDF）</button>
-    <button onclick="downloadCard($('pickOwner').value)">📤 下載手機圖卡</button>
+    <label class="f" style="min-width:360px">門牌｜所有權人<select id="pickOwner" onchange="renderPerson()"></select></label>
+    <form class="f" onsubmit="pickSearch();return false" style="display:flex;gap:6px;align-items:end;margin:0">
+      <label class="f">搜尋（門牌或姓名）<input id="pickQ" placeholder="例：19弄、3號2樓、王" style="width:200px"></label>
+      <button type="submit">搜尋</button><button type="button" class="sm" onclick="pickClear()">清除</button>
+    </form>
+    <span class="hint" id="pickMsg"></span>
+    <button onclick="printDocs([curPick()])">🖨 列印說明文件（A4／存 PDF）</button>
+    <button onclick="downloadCard(curPick())">📤 下載手機圖卡</button>
     <label class="chk"><input type="checkbox" id="docIncSale">說明文件附上 ③ 出售參考</label>
   </div>
   <div id="personOut"></div>
@@ -718,6 +726,21 @@ function setParcel(i,k,v,rerender){ const old=C.parcels[i].lot; C.parcels[i][k]=
 function addParcel(){ C.parcels.push({lot:'地號'+(C.parcels.length+1),area:'',ann:'',annYear:'',lp:'',lpYear:''}); renderParcels(); renderOwners(); }
 function delParcel(i){ if(!confirm('刪除這個地號？'))return; C.parcels.splice(i,1); renderParcels(); renderOwners(); recalc(); }
 
+// 門牌：o.doors（手填，多戶以「、」分隔）優先；空白時用謄本匯入的舊建物門牌
+function doorsOf(o){ const s=String((o&&o.doors)||'').trim();
+  const a=s?s.split(/[、,，;；\n]+/):((o&&o.buildings)||[]).map(b=>b.door);
+  return [...new Set(a.map(x=>String(x||'').trim()).filter(Boolean))]; }
+const doorStr=o=>doorsOf(o).join('、');
+const DOOR_COLL=new Intl.Collator('zh-Hant',{numeric:true});
+const zhNum=s=>String(s||'').replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xFEE0)).replace(/[\s　]/g,'').replace(/台/g,'臺')
+  .replace(/([一二三四五六七八九十]+)(?=[樓層])/g,m=>{ const d='一二三四五六七八九'; if(m==='十')return '10'; const i=m.indexOf('十'); if(i<0)return String(d.indexOf(m)+1); return String((i?d.indexOf(m[0])+1:1)*10+(m[i+1]?d.indexOf(m[i+1])+1:0)); });
+// 依門牌排序（沒門牌的排最後，維持原順序）；回傳原陣列索引
+function ownerOrder(){ return C.owners.map((o,i)=>({i,d:doorsOf(o)[0]})).sort((a,b)=>a.d&&b.d?(DOOR_COLL.compare(zhNum(a.d),zhNum(b.d))||a.i-b.i):a.d?-1:b.d?1:a.i-b.i).map(x=>x.i); }
+// 提醒分級：⏰、🏷 開頭＝純資訊（灰）；其他＝缺資料或條件風險（紅）
+const wInfo=w=>/^(⏰|🏷)/.test(String(w));
+const wText=w=>String(w).replace(/^⚠\s*/,'');
+const wHTML=ws=>(ws||[]).map(w=>wInfo(w)?`<div class="winfo">${esc(w)}</div>`:`<div class="warn">⚠ ${esc(wText(w))}</div>`).join('');
+
 // ② 所有權人
 function addOwner(){ C.owners.push({id:nid(),name:'',idMasked:'',address:'',households:'',lvtSelf:'none',landSelfUse:false,skip:false,retainOverride:'',scrivener:'',lands:[],units:[{kind:'house',ping:'',priceWan:'',use:'home',self:'no'}]}); renderOwners(); recalc(); }
 function delOwner(i){ if(!confirm('刪除這位所有權人？'))return; C.owners.splice(i,1); renderOwners(); recalc(); }
@@ -732,12 +755,14 @@ function setO(path,v){ setK(C,path,v); renderOwners(); recalc(); }
 function setOv(path,v){ setK(C,path,v); recalc(); } // 不重畫（文字欄）
 function renderOwners(){
   const lotOpts=C.parcels.map(p=>p.lot);
-  $('ownerList').innerHTML=C.owners.map((o,i)=>{
+  $('ownerList').innerHTML=ownerOrder().map(i=>{ const o=C.owners[i];
     const P=`owners.${i}`;
     const R=RES&&RES.owners.find(x=>x.id===o.id);
     const L=R&&R.land, LXo=R&&R.lux;
+    const bDoors=(o.buildings||[]).map(b=>b.door).filter(Boolean);
     return `<div class="card owner">
     <div class="head">
+      <input class="door${String(o.doors||'').trim()?' ovr':''}" placeholder="${bDoors.length?esc(bDoors.join('、'))+'（謄本）':'建物門牌（多戶用「、」分隔）'}" value="${esc(o.doors||'')}" style="flex:1 1 100%;font-size:16px" title="空白＝用謄本匯入的舊建物門牌；排序與 ③ 辨識都以門牌為準" onchange="setO('${P}.doors',this.value)">
       <input class="name" placeholder="姓名" value="${esc(o.name)}" onchange="setOv('${P}.name',this.value)">
       <input placeholder="統編（遮蔽）" value="${esc(o.idMasked)}" style="width:120px" onchange="setOv('${P}.idMasked',this.value)">
       <input placeholder="住址" value="${esc(o.address)}" style="flex:1;min-width:200px" onchange="setOv('${P}.address',this.value)">
@@ -785,7 +810,7 @@ function renderOwners(){
       <td><button class="sm del" onclick="delRow('${P}.units',${j})">刪除</button></td></tr>`;}).join('')}
     </table></div>
     <button class="sm" onclick="addUnit(${i},'house')">＋ 房屋</button> <button class="sm" onclick="addUnit(${i},'car')">＋ 車位</button>
-    ${R&&R.warnings.length?R.warnings.map(w=>`<div class="warn">⚠ ${esc(w)}</div>`).join(''):''}
+    ${R?wHTML(R.warnings):''}
     ${R&&R.tot?`<div style="margin-top:8px"><span class="pill">合建＋持有 稅費（減徵後）${fmtI(R.tot.all.r)} 元</span></div>`:''}
   </div>`;}).join('') || '<p class="hint">還沒有所有權人，按「＋ 新增所有權人」。</p>';
 }
@@ -811,19 +836,38 @@ function recalc(flash){
 function flashStatus(t){ const s=$('status'); s.textContent=t; clearTimeout(s._t); s._t=setTimeout(()=>s.textContent='',4000); }
 
 // ③ 個人試算
-function renderPickOwner(){ const s=$('pickOwner'), cur=s.value; s.innerHTML=C.owners.map(o=>`<option value="${o.id}">${esc(o.name||'（未命名）')}</option>`).join(''); if(C.owners.some(o=>o.id===cur))s.value=cur; }
+// 下拉每個門牌一項（value＝id|序），一人多戶時每戶都列，選哪戶都到同一位所有權人
+let PICK_Q='';
+function pickItems(){ const out=[];
+  ownerOrder().forEach(i=>{ const o=C.owners[i], ds=doorsOf(o), nm=o.name||'（未命名）';
+    if(!ds.length)out.push({v:o.id+'|0',id:o.id,t:`（未填門牌）　${nm}`,k:nm});
+    else ds.forEach((d,j)=>out.push({v:o.id+'|'+j,id:o.id,t:`${d}　${nm}${ds.length>1?`（共 ${ds.length} 戶）`:''}`,k:d+' '+nm})); });
+  return out; }
+const curPick=()=>String($('pickOwner').value||'').split('|')[0];
+function renderPickOwner(){ const s=$('pickOwner'), cur=s.value, q=zhNum(PICK_Q);
+  const items=pickItems().filter(x=>!q||zhNum(x.k).includes(q));
+  s.innerHTML=items.map(x=>`<option value="${esc(x.v)}">${esc(x.t)}</option>`).join('');
+  if(items.some(x=>x.v===cur))s.value=cur; return items; }
+function pickSearch(){ PICK_Q=$('pickQ').value.trim(); const items=renderPickOwner();
+  const ids=new Set(items.map(x=>x.id));
+  $('pickMsg').textContent=!PICK_Q?'':!items.length?`找不到「${PICK_Q}」`:ids.size===1?`找到 1 位`:`找到 ${ids.size} 位，請在左邊選`;
+  if(items.length&&!items.some(x=>x.v===$('pickOwner').value))$('pickOwner').value=items[0].v;
+  renderPerson(); }
+function pickClear(){ PICK_Q=''; $('pickQ').value=''; $('pickMsg').textContent=''; renderPickOwner(); renderPerson(); }
 function renderPerson(){
-  const id=$('pickOwner').value, R=RES&&RES.owners.find(x=>x.id===id);
-  if(!R){ $('personOut').innerHTML='<p class="hint">請先在 ② 新增所有權人。</p>'; return; }
-  if(R.skip){ $('personOut').innerHTML=`<div class="card"><h2>${esc(R.name)}</h2><p>不試算（法人或公有）。</p></div>`; return; }
+  const id=curPick(), R=RES&&RES.owners.find(x=>x.id===id);
+  if(!R){ $('personOut').innerHTML=`<p class="hint">${C.owners.length?'沒有符合的所有權人，按「清除」顯示全部。':'請先在 ② 新增所有權人。'}</p>`; return; }
+  const ds=doorsOf(ownerOf(id));
+  const title=`<h2 style="margin-bottom:2px">${ds.length?esc(ds.join('、')):'<span class="hint">（未填門牌）</span>'}</h2><div style="font-size:15px;margin-bottom:8px">所有權人　<b>${esc(R.name||'（未命名）')}</b></div>`;
+  if(R.skip){ $('personOut').innerHTML=`<div class="card">${title}<p>不試算（法人或公有）。</p></div>`; return; }
   const L=R.land;
   const rows=grp=>R.items.filter(it=>it.grp===grp).map(it=>`<tr><td>${esc(it.label)}</td><td class="n">${fmtI(it.g)}</td><td class="n"><b>${fmtI(it.r)}</b></td><td class="n save">${it.g-it.r>0.5?fmtI(it.g-it.r):''}</td></tr><tr><td colspan="4" class="det">${esc(it.det)}</td></tr>`).join('');
   const t=R.tot;
   $('personOut').innerHTML=`<div class="card">
-    <h2>${esc(R.name||'（未命名）')}　稅費試算</h2>
+    ${title}
     <p>參加合建預估要繳 <b style="font-size:18px">${fmtI(t.all.r)}</b> 元${t.all.g-t.all.r>0.5?`，因適用減免比一般情況少繳 <b class="save">${fmtI(t.all.g-t.all.r)}</b> 元`:''}。</p>
     <p class="hint">原持分 ${fmt2(L.ownArea)} ㎡；分回房屋 ${fmt2(L.salePing)} 坪；保留土地 ${fmt2(L.retainArea)} ㎡（${pct(L.r)}，${L.rSrc}）；換出土地 ${fmt2(L.ownArea-L.retainArea)} ㎡。試算基準日 ${esc(C.dates.calcDate||'—')}，CPI 表 ${cpiBase()} 版。</p>
-    ${R.warnings.map(w=>`<div class="warn">⚠ ${esc(w)}</div>`).join('')}
+    ${wHTML(R.warnings)}
     <table>
       <tr><th>項目</th><th class="n">一般（未減免）</th><th class="n">減徵後</th><th class="n">省下</th></tr>
       <tr class="grp"><td colspan="4">① 因合建產生（一次性）</td></tr>${rows('build')}
@@ -846,16 +890,20 @@ function sumCols(){ // 房地合一（找補）、③ 只在有資料時顯示
 }
 function renderSummary(){
   if(!RES)return; const showG=$('sumShowGeneral').checked, cols=sumCols();
-  const head=`<tr><th>序</th><th>所有權人</th><th class="n">原持分㎡</th><th class="n">分回坪</th>${cols.map(([k,t])=>`<th class="n"${k==='S'?' style="background:#f7f0e6"':''}>${t}</th>`).join('')}<th class="n">省下</th></tr>`;
-  const body=RES.owners.map((R,i)=>{
-    if(R.skip)return `<tr><td>${i+1}</td><td>${esc(R.name)}</td><td colspan="${cols.length+3}" class="hint">不試算</td></tr>`;
+  const head=`<tr><th>序</th><th>門牌</th><th>所有權人</th><th class="n">原持分㎡</th><th class="n">分回坪</th>${cols.map(([k,t])=>`<th class="n"${k==='S'?' style="background:#f7f0e6"':''}>${t}</th>`).join('')}<th class="n">省下</th></tr>`;
+  const byId=new Map(RES.owners.map(R=>[R.id,R]));
+  const body=ownerOrder().map(j=>byId.get(C.owners[j].id)).filter(Boolean).map((R,i)=>{
+    const dTd=`<td style="white-space:nowrap">${esc(doorStr(ownerOf(R.id)))||'<span class="hint">—</span>'}</td>`;
+    if(R.skip)return `<tr><td>${i+1}</td>${dTd}<td>${esc(R.name)}</td><td colspan="${cols.length+3}" class="hint">不試算</td></tr>`;
+    const wr=R.warnings.filter(w=>!wInfo(w)), wi=R.warnings.filter(wInfo);
+    const badge=(wr.length?` <span class="bad" style="cursor:help" title="${esc(wr.map(wText).join('\n'))}">⚠${wr.length>1?wr.length:''}</span>`:'')+(wi.length?` <span class="wi" style="cursor:help" title="${esc(wi.join('\n'))}">ⓘ${wi.length>1?wi.length:''}</span>`:'');
     const cell=k=>{ const r=sumVals(R,k,'r'), g=sumVals(R,k,'g'); return `<td class="n${['B','H','A'].includes(k)?' tot':''}"${k==='S'?' style="color:#8a6d3b"':''}>${fmtI(r)}${showG&&g-r>0.5?`<br><small class="ref">${fmtI(g)}</small>`:''}</td>`; };
-    return `<tr><td>${i+1}</td><td>${esc(R.name)}${R.warnings.length?' <span class="bad" title="'+esc(R.warnings.join('\n'))+'">⚠</span>':''}</td><td class="n">${fmt2(R.land.ownArea)}</td><td class="n">${fmt2(R.land.salePing)}</td>${cols.map(([k])=>cell(k)).join('')}<td class="n save">${fmtI(R.tot.all.g-R.tot.all.r)}</td></tr>`;
+    return `<tr><td>${i+1}</td>${dTd}<td style="min-width:10em">${esc(R.name)}${badge}</td><td class="n">${fmt2(R.land.ownArea)}</td><td class="n">${fmt2(R.land.salePing)}</td>${cols.map(([k])=>cell(k)).join('')}<td class="n save">${fmtI(R.tot.all.g-R.tot.all.r)}</td></tr>`;
   }).join('');
   const tot=k=>RES.owners.reduce((s,R)=>s+(sumVals(R,k,'r')||0),0);
   const totG=k=>RES.owners.reduce((s,R)=>s+(sumVals(R,k,'g')||0),0);
-  const foot=`<tr class="tot"><td></td><td>全案合計</td><td class="n">${fmt2(RES.owners.reduce((s,R)=>s+(R.land?R.land.ownArea:0),0))}</td><td class="n">${fmt2(RES.owners.reduce((s,R)=>s+(R.land?R.land.salePing:0),0))}</td>${cols.map(([k])=>`<td class="n">${fmtI(tot(k))}${showG&&totG(k)-tot(k)>0.5?`<br><small class="ref">${fmtI(totG(k))}</small>`:''}</td>`).join('')}<td class="n save">${fmtI(RES.sum.all.g-RES.sum.all.r)}</td></tr>`;
-  $('sumOut').innerHTML=`<p class="hint">金額為減徵後${showG?'（灰字＝一般未減免）':''}；② 以完工後 ${RES.postYears} 年計。互易營業稅房屋占比：${RES.hlManual!=null?`全案手動 ${RES.hlManual}%`:RES.hlMin!=null?`依§21 各戶計算 ${pct(RES.hlMin)}～${pct(RES.hlMax)}`:'—'}。${cols.some(c=>c[0]==='S')?'③ 出售參考不列入合計。':''}</p><table>${head}${body}${foot}</table>`;
+  const foot=`<tr class="tot"><td></td><td></td><td>全案合計</td><td class="n">${fmt2(RES.owners.reduce((s,R)=>s+(R.land?R.land.ownArea:0),0))}</td><td class="n">${fmt2(RES.owners.reduce((s,R)=>s+(R.land?R.land.salePing:0),0))}</td>${cols.map(([k])=>`<td class="n">${fmtI(tot(k))}${showG&&totG(k)-tot(k)>0.5?`<br><small class="ref">${fmtI(totG(k))}</small>`:''}</td>`).join('')}<td class="n save">${fmtI(RES.sum.all.g-RES.sum.all.r)}</td></tr>`;
+  $('sumOut').innerHTML=`<p class="hint">金額為減徵後${showG?'（灰字＝一般未減免）':''}；② 以完工後 ${RES.postYears} 年計。互易營業稅房屋占比：${RES.hlManual!=null?`全案手動 ${RES.hlManual}%`:RES.hlMin!=null?`依§21 各戶計算 ${pct(RES.hlMin)}～${pct(RES.hlMax)}`:'—'}。${cols.some(c=>c[0]==='S')?'③ 出售參考不列入合計。':''}依門牌排序；<span class="bad">⚠</span>＝缺資料或條件有風險，<span class="wi">ⓘ</span>＝純資訊（豪宅認定、持有快滿年限），滑鼠停上去看內容。</p><table>${head}${body}${foot}</table>`;
   renderSnapshots();
 }
 // 試算快照：各里程碑存一次，之後與目前結果並排比較
@@ -870,9 +918,10 @@ function renderSnapshots(){
   const el=$('snapOut'); if(!el||!RES)return; const S=C.snapshots||[];
   if(!S.length){ el.innerHTML='<p class="hint">還沒有快照。在簽約、事業計畫核定、建照、使照等時點各存一次，之後可比較預估與實際的差異。</p>'; return; }
   const cur=Object.fromEntries(RES.owners.filter(R=>R.tot).map(R=>[R.id,R.tot.all.r]));
-  const ids=[...new Set(S.flatMap(s=>s.owners.map(o=>o.id)))];
-  const nameOf=id=>{ for(const s of S){ const o=s.owners.find(x=>x.id===id); if(o)return o.name; } return id; };
-  el.innerHTML=`<div class="scroll"><table><tr><th>所有權人</th>${S.map((s,i)=>`<th class="n">${esc(s.label)}<br><small class="ref">${esc(s.date)}｜參數 v${s.paramsVersion}</small><br><button class="sm del" onclick="delSnapshot(${i})">刪除</button></th>`).join('')}<th class="n">目前</th><th class="n">與最早快照差</th></tr>
+  const sIds=new Set(S.flatMap(s=>s.owners.map(o=>o.id)));
+  const ids=[...ownerOrder().map(j=>C.owners[j].id).filter(id=>sIds.has(id)),...[...sIds].filter(id=>!C.owners.some(o=>o.id===id))];
+  const nameOf=id=>{ const d=doorStr(ownerOf(id)); for(const s of S){ const o=s.owners.find(x=>x.id===id); if(o)return (d?d+'　':'')+o.name; } return id; };
+  el.innerHTML=`<div class="scroll"><table><tr><th>門牌｜所有權人</th>${S.map((s,i)=>`<th class="n">${esc(s.label)}<br><small class="ref">${esc(s.date)}｜參數 v${s.paramsVersion}</small><br><button class="sm del" onclick="delSnapshot(${i})">刪除</button></th>`).join('')}<th class="n">目前</th><th class="n">與最早快照差</th></tr>
     ${ids.map(id=>{ const vs=S.map(s=>{const o=s.owners.find(x=>x.id===id); return o?o.r:null;}); const first=vs.find(v=>v!=null), now=cur[id];
       return `<tr><td>${esc(nameOf(id))}</td>${vs.map(v=>`<td class="n">${v==null?'—':fmtI(v)}</td>`).join('')}<td class="n"><b>${now==null?'—':fmtI(now)}</b></td><td class="n ${now!=null&&first!=null&&now>first?'bad':'save'}">${now!=null&&first!=null?(now-first>=0?'+':'')+fmtI(now-first):'—'}</td></tr>`; }).join('')}
     <tr class="tot"><td>全案合計</td>${S.map(s=>`<td class="n">${fmtI(s.total)}</td>`).join('')}<td class="n">${fmtI(RES.sum.all.r)}</td><td class="n">${(RES.sum.all.r-S[0].total>=0?'+':'')+fmtI(RES.sum.all.r-S[0].total)}</td></tr></table></div>`;
@@ -880,9 +929,10 @@ function renderSnapshots(){
 function exportCSV(){
   const q=s=>'"'+String(s??'').replace(/"/g,'""')+'"';
   const cols=sumCols();
-  const lines=[['序','所有權人','原持分㎡','分回坪',...cols.map(c=>c[1]+'（減徵後）'),...cols.map(c=>c[1]+'（一般）')].map(q).join(',')];
-  RES.owners.forEach((R,i)=>{ if(R.skip){lines.push([i+1,R.name,'不試算'].map(q).join(','));return;}
-    lines.push([i+1,R.name,R.land.ownArea.toFixed(2),R.land.salePing.toFixed(2),...cols.map(([k])=>Math.round(sumVals(R,k,'r'))),...cols.map(([k])=>Math.round(sumVals(R,k,'g')))].map(q).join(',')); });
+  const lines=[['序','門牌','所有權人','提醒','原持分㎡','分回坪',...cols.map(c=>c[1]+'（減徵後）'),...cols.map(c=>c[1]+'（一般）')].map(q).join(',')];
+  const byId=new Map(RES.owners.map(R=>[R.id,R]));
+  ownerOrder().map(j=>byId.get(C.owners[j].id)).filter(Boolean).forEach((R,i)=>{ const d=doorStr(ownerOf(R.id)); if(R.skip){lines.push([i+1,d,R.name,'不試算'].map(q).join(','));return;}
+    lines.push([i+1,d,R.name,R.warnings.map(w=>wInfo(w)?w:'⚠ '+wText(w)).join('\n'),R.land.ownArea.toFixed(2),R.land.salePing.toFixed(2),...cols.map(([k])=>Math.round(sumVals(R,k,'r'))),...cols.map(([k])=>Math.round(sumVals(R,k,'g')))].map(q).join(',')); });
   const blob=new Blob(['﻿'+lines.join('\r\n')],{type:'text/csv'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=(C.name||'稅費試算')+'_總表.csv'; a.click(); URL.revokeObjectURL(a.href);
 }
@@ -1089,7 +1139,8 @@ function docHTML(R){
   const annY=[...new Set((C.parcels||[]).map(p=>p.annYear).filter(Boolean))].join('、');
   return `<div class="doc">
     <h1>都更合建 稅費試算說明</h1>
-    <div class="meta">${esc(C.name||'')}｜所有權人：<b>${esc(o.name||'')}</b>${o.address?'｜'+esc(o.address):''}<br>試算基準日 ${esc(D.calcDate||'')}｜開發方式：${DEV_NAME[C.devType]||''}</div>
+    ${doorStr(o)?`<div style="font-size:18px;font-weight:700;margin:2px 0 4px">${esc(doorStr(o))}</div>`:''}
+    <div class="meta">${esc(C.name||'')}｜所有權人：<b>${esc(o.name||'')}</b>${o.address?'｜住址 '+esc(o.address):''}<br>試算基準日 ${esc(D.calcDate||'')}｜開發方式：${DEV_NAME[C.devType]||''}</div>
     <div class="big">參加合建，預估您要負擔的稅費約 <b>${fmtI(t.all.r)}</b> 元${t.all.g-t.all.r>0.5?`<br>因適用都更減免，比一般情況少繳約 <b>${fmtI(t.all.g-t.all.r)}</b> 元`:''}</div>
     <div class="meta">原土地持分 ${fmt2(R.land.ownArea)} ㎡；分回房屋 ${fmt2(R.land.salePing)} 坪；保留土地 ${fmt2(R.land.retainArea)} ㎡、換給建商 ${fmt2(R.land.ownArea-R.land.retainArea)} ㎡。</div>
     <h2>① 因合建產生（一次性）</h2>
@@ -1107,7 +1158,7 @@ function docHTML(R){
 }
 function printDocs(ids){
   recalc();
-  const list=ids.map(id=>RES.owners.find(x=>x.id===id)).filter(R=>R&&!R.skip&&R.tot);
+  const want=new Set(ids), list=ownerOrder().map(j=>C.owners[j].id).filter(id=>want.has(id)).map(id=>RES.owners.find(x=>x.id===id)).filter(R=>R&&!R.skip&&R.tot);
   if(!list.length){alert('沒有可列印的所有權人');return;}
   $('printArea').innerHTML=list.map(docHTML).join('');
   setTimeout(()=>window.print(),50);
@@ -1123,7 +1174,10 @@ function downloadCard(id){
   g.fillStyle='#0F6E75';g.fillRect(0,0,W,190);
   T('都更合建 稅費試算',60,88,52,'#fff',700);
   T(`${C.name||''}`.slice(0,30),60,150,30,'#d8eeee');
-  T(`所有權人　${o.name||''}`,60,262,40,'#222',700);
+  const dr=doorStr(o);
+  if(dr){ let sz=40; g.font=`700 ${sz}px ${FF}`; while(sz>24&&g.measureText(dr).width>W-120){ sz-=2; g.font=`700 ${sz}px ${FF}`; }
+    T(dr,60,244,sz,'#222',700); T(`所有權人　${o.name||''}`.slice(0,40),60,284,28,'#555',600); }
+  else T(`所有權人　${o.name||''}`,60,262,40,'#222',700);
   g.fillStyle='#E3F1F2';g.beginPath();g.roundRect(50,300,W-100,190,20);g.fill();
   T('預估負擔稅費',90,360,32,'#0F6E75',600);
   T(fmtI(R.tot.all.r)+' 元',W-90,440,72,'#0F6E75',700,'right');
@@ -1136,7 +1190,7 @@ function downloadCard(id){
   sec(`② 因持有產生（含完工後 ${RES.postYears} 年）`,'hold',R.tot.hold);
   T(`試算基準日 ${C.dates.calcDate||''}｜${DEV_NAME[C.devType]||''}`,60,H-90,24,'#666');
   T('本表僅供預估參考，實際稅費依產權移轉當時稅令及主管機關核定為準',60,H-50,24,'#888');
-  cv.toBlob(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=`${(o.name||'所有權人').replace(/[/\\:*?"<>|]/g,'_')}_稅費試算.png`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000); },'image/png');
+  cv.toBlob(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download=`${((dr?dr.split('、')[0]+'_':'')+(o.name||'所有權人')).slice(0,60).replace(/[/\\:*?"<>|]/g,'_')}_稅費試算.png`; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000); },'image/png');
   return cv;
 }
 

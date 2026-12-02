@@ -140,7 +140,6 @@ small.ref{color:#888}
       <label class="f">完工交屋日<input type="date" id="c-buildEnd" data-k="dates.buildEnd"><span class="h">契稅、完工後房屋稅地價稅從這天起算</span></label>
       <label class="f">完工後試算年數<input type="number" id="c-postYears" data-k="dates.postYears" min="1" max="10" step="1"><span class="h">房屋稅、地價稅逐年加總</span></label>
       <label class="f">減免期限（空白＝法定預設）<input type="date" id="c-reliefDeadline" data-k="dates.reliefDeadline"><span class="h">都更預設 2029-01-31（須期限前完成）、危老 2027-05-11（重建計畫申請）</span></label>
-      <label class="f">預計出售日（選填）<input type="date" id="c-saleDate" data-k="dates.saleDate"><span class="h">填了才試算 ③ 後續買賣（參考，不列入合計）</span></label>
     </div>
   </div>
 
@@ -304,7 +303,8 @@ const PARAM_DEFS = {
   stampRate:    {label:'印花稅（不動產移轉契據）', value:0.001, unit:'比率', verified:false, note:'契價認定方式待確認'},
   regFeeRate:   {label:'登記規費', value:0.001, unit:'比率', verified:false, note:'計算基礎待確認'},
   houseSingle:  {label:'房屋稅 全國單一自住', value:0.01, unit:'比率', verified:false},
-  houseSelf:    {label:'房屋稅 其他自住', value:0.012, unit:'比率', verified:false},
+  houseSingleCap:{label:'房屋稅 全國單一自住 房屋現值上限（元）', value:2674200, unit:'元', verified:true, source:'https://money.udn.com/money/amp/story/5621/9128312', note:'北市 115 年期；超過者按自住 1.2%'},
+  houseSelf:    {label:'房屋稅 其他自住', value:0.012, unit:'比率', verified:false, note:'本人、配偶、未成年子女全國合計 3 戶以內（自住認定標準§2）'},
   houseNonSelf: {label:'房屋稅 非自住住家（全國持有 2 戶以內）', value:0.032, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
   houseNonSelf3:{label:'房屋稅 非自住住家（3～4 戶）', value:0.038, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
   houseNonSelf5:{label:'房屋稅 非自住住家（5～6 戶）', value:0.042, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
@@ -440,13 +440,16 @@ function unitValue(u,c,P,prem){ // 房屋評定現值；prem＝加價%
   return num(pr.stdUnit)*(1+pm/100)*num(pr.locRate)*m2*(1-num(pr.depr));
 }
 // 非自住住家用依全國持有戶數累進（北市房屋稅徵收自治條例§4）
-function houseRate(u,P,count){
+// 自住只問「是／否」，稅率由全國持有戶數（本人＋配偶＋未成年子女）與房屋現值判斷：
+//   自住且全國 1 戶、現值 ≤ 上限 → 全國單一自住；自住且 3 戶以內 → 自住；自住但超過 3 戶 → 不符自住，按非自住累進
+function houseRate(u,P,count,value){
   if(u.use==='biz')return {r:P.houseBiz,t:'營業用'};
-  if(u.self==='single')return {r:P.houseSingle,t:'全國單一自住'};
-  if(u.self==='self')return {r:P.houseSelf,t:'自住'};
   const n=Math.max(1,count||1);
+  const self=u.self==='self'||u.self==='single';
+  if(self&&n<=1&&value<=P.houseSingleCap)return {r:P.houseSingle,t:'全國單一自住'};
+  if(self&&n<=3)return {r:P.houseSelf,t:n<=1?`自住（現值超過 ${fmtI(P.houseSingleCap/1e4)} 萬，不適用單一自住）`:`自住（全國 ${n} 戶）`};
   const r=n<=2?P.houseNonSelf:n<=4?P.houseNonSelf3:n<=6?P.houseNonSelf5:P.houseNonSelf7;
-  return {r,t:`非自住（全國 ${n} 戶）`};
+  return {r,t:self?`非自住（全國 ${n} 戶超過 3 戶，不符自住）`:`非自住（全國 ${n} 戶）`,bad:self};
 }
 const rehRate=(yrs,urbanFirst,P)=>{ if(yrs<=2)return urbanFirst?P.rehUrban:P.reh2; if(yrs<=5)return urbanFirst?P.rehUrban:P.reh5; if(yrs<=10)return P.reh10; return P.rehOver; };
 const NEW_REGIME=new Date(2016,0,1); // 105/1/1
@@ -462,8 +465,8 @@ function ownerLand(o,c,P){
   const trs=(o.lands||[]).map(t=>{
     const p=parcels[t.lot]||{};
     const area=num(p.area)*shareVal(t.num,t.den);
-    const declared = numOrNull(t.declaredLP)!==null ? num(t.declaredLP) : num(p.lp)*P.declaredRatio;
-    return {t,p,area,declared,declaredFromLp:numOrNull(t.declaredLP)===null};
+    const declared = num(p.lp)*P.declaredRatio;   // 申報地價一律以公告地價 × 80%（2026-12-02 起不再逐筆填寫）
+    return {t,p,area,declared};
   });
   const ownArea=trs.reduce((s,x)=>s+x.area,0);
   const salePing=(o.units||[]).filter(u=>u.kind!=='car').reduce((s,u)=>s+num(u.ping),0);
@@ -521,9 +524,10 @@ function calcCase(c){
       if(!self&&H>0&&hs&&tDate){ const nx=[20,30,40].find(n=>n>yrs);
         if(nx){ const d=addYears(hs,nx); if(d>tDate&&(d-tDate)<=2*365.25*864e5){ const g2=Math.max(0,lvtGeneral(H,E,nx,P.lvtSelf,false).tax); const sv=(g-g2)*(RI.agreeRelief?1-P.reliefRate:1);
           if(sv>1000)W.push(`⏰ 第 ${i+1} 筆土地 ${ymdStr(d)} 持有滿 ${nx} 年；土地移轉日若延到這天之後，土增稅約可少繳 ${fmtI(sv)} 元`); } } }
-      lvtDet.push(`【${t.lot||'?'}｜${t.cause||''}｜前次移轉 ${t.prevYM||'?'}】換出面積 ${fmt2(x.area)} × (1 − 保留 ${pct(L.r)}) = ${fmt2(tArea)} ㎡；CPI ${cpi??'—'}；持有 ${yrs} 年
-  原地價調整 E = ${fmtI(t.prevValue)} × ${cp.toFixed(3)} × ${fmt2(tArea)} = ${fmtI(E)}
-  漲價總數額 H = ${fmtI(x.p.ann)} × ${fmt2(tArea)} − E${num(t.improve)?' − 改良費 '+fmtI(t.improve):''} = ${fmtI(H)}
+      // ③／說明文件看得到：不列換出面積與保留比例（只在 ② 內部顯示）
+      lvtDet.push(`【${t.lot||'?'}｜${t.cause||''}｜前次移轉 ${t.prevYM||'?'}】CPI ${cpi??'—'}；持有 ${yrs} 年
+  原地價調整 E = 前次移轉現值 ${fmtI(t.prevValue)} × 物價指數 ${cp.toFixed(3)} × 移轉給建商的面積 = ${fmtI(E)}
+  漲價總數額 H = 公告現值 ${fmtI(x.p.ann)} × 移轉給建商的面積 − E${num(t.improve)?' − 改良費 '+fmtI(t.improve):''} = ${fmtI(H)}
   ${G.txt} = ${fmtI(g)}${RI.agreeRelief?`；減徵 ${pct(P.reliefRate)} 後 ${fmtI(r)}`:''}`);
     });
     add('build','lvt','土地增值稅',lvtG,lvtR,lvtDet.join('\n'));
@@ -540,7 +544,7 @@ function calcCase(c){
     const landOutV=L.trs.reduce((s,x)=>s+x.area*(1-L.r)*num(x.p.ann),0);
     const exV=Math.min(hv,landOutV), dfV=Math.max(0,hv-landOutV);
     const dG=exV*P.deedExchange+dfV*P.deedBuy, dR=exV*P.deedExchange*(RI.agreeRelief?1-P.reliefRate:1)+dfV*P.deedBuy;
-    dDet.push(`換出土地公告現值 ${fmtI(landOutV)}；房屋契價${dfV>0?`超過土地公告現值 ${fmtI(dfV)}，差額按買賣 ${pct(P.deedBuy)}（不適用協議合建減徵）`:'未超過土地公告現值，全部按交換稅率'}`);
+    dDet.push(`房屋契價${dfV>0?`超過換出土地公告現值 ${fmtI(dfV)}，差額按買賣 ${pct(P.deedBuy)}（不適用協議合建減徵）`:'未超過換出土地公告現值，全部按交換稅率'}`);
     dDet.push(`契稅 = 等值部分 ${fmtI(exV)} × ${pct(P.deedExchange)}${dfV>0?` + 差額 ${fmtI(dfV)} × ${pct(P.deedBuy)}`:''} = ${fmtI(dG)}${RI.agreeRelief?`；交換部分減徵 ${pct(P.reliefRate)} 後 ${fmtI(dR)}`:''}`);
     add('build','deed',dfV>0?'契稅（交換＋差額）':'契稅（交換）',dG,dR,dDet.join('\n'));
     // ① 互易營業稅
@@ -552,18 +556,18 @@ function calcCase(c){
       const src=ovO!==null?'個人手動':hlManual!==null?'全案手動（合約／發票約定）':'施行細則§21 計算';
       const v=price*useR/1.05*P.vatRate;
       add('build','vat','互易營業稅',v,v,`房屋占比 ${pct(useR)}（${src}）${ovO===null&&hlManual===null?`
-  = 房屋評定現值 ${fmtI(hv)} × 1.05 ÷（交屋年保留土地公告現值 ${fmtI(landEndV)}${num(c.prices.annGrowth)?`，年漲 ${num(c.prices.annGrowth)}%`:''} ＋ 房屋評定現值 × 1.05）`:''}
+  = 房屋評定現值 × 1.05 ÷（交屋年分回土地公告現值 ＋ 房屋評定現值 × 1.05）`:''}
   營業稅 = 分回總價 ${fmtI(price)} × ${pct(useR)} ÷ 1.05 × ${pct(P.vatRate)} = ${fmtI(v)}`);
-      R_hl.set(o.id,{r21,useR,src});
+      R_hl.set(o.id,{r21,useR,src,hv,landEndV});
     } else add('build','vat','互易營業稅',0,0,'由建商負擔');
     // ① 印花稅、登記規費、代書
     const tAreaAll=L.trs.reduce((s,x)=>s+x.area*(1-L.r),0);
     const landAnnV=L.trs.reduce((s,x)=>s+x.area*(1-L.r)*num(x.p.ann),0);
     const landDecV=L.trs.reduce((s,x)=>s+x.area*(1-L.r)*x.declared,0);
     const st=(landAnnV+hv)*P.stampRate;
-    add('build','stamp','印花稅',st,st,`(換出土地公告現值 ${fmtI(landAnnV)} + 分回房屋評定現值 ${fmtI(hv)}) × ${pct(P.stampRate)} = ${fmtI(st)}　（公契金額以公告現值＋評定現值計，依稅務機關案例）`);
+    add('build','stamp','印花稅',st,st,`(換出土地公告現值 + 分回房屋評定現值) × ${pct(P.stampRate)} = ${fmtI(st)}　（公契金額以公告現值＋評定現值計，依稅務機關案例）`);
     const rf=(landDecV+hv)*P.regFeeRate;
-    add('build','reg','登記規費',rf,rf,`(換出土地申報地價 ${fmtI(landDecV)} + 分回房屋評定現值 ${fmtI(hv)}) × ${pct(P.regFeeRate)} = ${fmtI(rf)}　（土地法§76：按申報地價或權利價值千分之一）`);
+    add('build','reg','登記規費',rf,rf,`(換出土地申報地價 + 分回房屋評定現值) × ${pct(P.regFeeRate)} = ${fmtI(rf)}　（土地法§76：按申報地價或權利價值千分之一）`);
     const sc=numOrNull(o.scrivener)!==null?num(o.scrivener):num(c.prices.scrivener);
     add('build','misc','代書費及其他雜支',sc,sc,numOrNull(o.scrivener)!==null?'個人手動金額':'案件預設金額');
     // ① 房地合一稅（只在地主收取找補款時：差額視同出售部分土地；舊制土地不課）
@@ -579,7 +583,7 @@ function calcCase(c){
         const acq=newTrs.map(x=>tranAcq(x.t)).sort((a,b)=>a-b)[0]; const yrs=yearsBetween(acq,tDate);
         const rate=rehRate(yrs,false,P), exp=Math.min(tuRcv*P.rehExpRate,P.rehExpCap)*newPart;
         const inc=tuRcv*newPart-cost*s-exp-H*s, tax=Math.max(0,inc)*rate;
-        if(!cost)W.push('收取找補款且有新制土地：未填「新制土地原始取得成本」，房地合一稅以成本 0 估算（會高估）');
+        if(!cost)W.push('收取找補款且有新制土地：未填「原房地取得成本」，房地合一稅以成本 0 估算（會高估）');
         add('build','reh','房地合一稅（收取找補）',tax,tax,`收取找補 ${fmtI(tuRcv)} 元，視同出售換出土地的 ${pct(s)}（新制土地占 ${pct(newPart)}）
   所得 = 找補 ${fmtI(tuRcv*newPart)} − 成本 ${fmtI(cost)} × ${pct(s)} − 費用 ${fmtI(exp)} − 土地漲價總數額 ${fmtI(H)} × ${pct(s)} = ${fmtI(inc)}
   持有 ${yrs.toFixed(1)} 年，稅率 ${pct(rate)} → ${fmtI(tax)}　※依國稅局新聞稿原則試算，待查證`);
@@ -592,41 +596,44 @@ function calcCase(c){
     const cy=yearsBetween(bStart,bEnd);
     const bBase=(tDate&&bStart&&tDate<=bStart)?retBase:fullBase;
     if(tDate&&bStart&&tDate>bStart)W.push('土地移轉日晚於開工日：興建期間地價稅以全部持分估算');
-    if(L.trs.some(x=>x.declaredFromLp))W.push('部分取得紀錄未填申報地價，以公告地價 × '+P.declaredRatio+' 估算');
     const bAnn=landTaxAnnual(bBase,P);
     const bG=bAnn*cy, bR=bG*RI.buildLand;
-    add('hold','landBuild','興建期間地價稅',bG,bR,`課稅地價 ${fmtI(bBase)}（${bBase===retBase?'保留土地':'全部持分'}）→ 年稅 ${fmtI(bAnn)} × ${cy.toFixed(2)} 年 = ${fmtI(bG)}；${RI.buildLand===0?'免徵':RI.buildLand===0.5?'減半':'照課'} → ${fmtI(bR)}`);
+    add('hold','landBuild','興建期間地價稅',bG,bR,`課稅地價（${bBase===retBase?'分回後的土地持分':'全部持分'}）→ 年稅 ${fmtI(bAnn)} × ${cy.toFixed(2)} 年 = ${fmtI(bG)}；${RI.buildLand===0?'免徵':RI.buildLand===0.5?'減半':'照課'} → ${fmtI(bR)}`);
     // ② 完工後地價稅
     const lAnn=o.landSelfUse?retBase*P.landSelf:landTaxAnnual(retBase,P);
-    let lG=0,lR=0; const lDet=[`課稅地價（保留土地）${fmtI(retBase)} × ${o.landSelfUse?'自用 '+pct(P.landSelf):'一般稅率'} = 年稅 ${fmtI(lAnn)}`];
+    let lG=0,lR=0; const lDet=[`課稅地價（分回後的土地持分）× ${o.landSelfUse?'自用 '+pct(P.landSelf):'一般稅率'} = 年稅 ${fmtI(lAnn)}`];
     for(let y=1;y<=postYears;y++){ const half=RI.halfOk&&y<=P.halfYears; lG+=lAnn; lR+=half?lAnn/2:lAnn; lDet.push(`第 ${y} 年：${fmtI(half?lAnn/2:lAnn)}${half?'（減半）':''}`); }
     add('hold','landPost',`完工後地價稅（${postYears} 年）`,lG,lR,lDet.join('\n'));
     // ② 完工後房屋稅
     const houses=(o.units||[]).filter(u=>u.kind!=='car');
-    const firstHouse=houses[0]||{self:'no',use:'home'};
-    const hCount=numOrNull(o.households)!==null?num(o.households):houses.filter(u=>u.use!=='biz'&&(u.self||'no')==='no').length;
-    let hAnn=0; const hDet=[];
-    if(numOrNull(o.households)===null&&houses.some(u=>u.use!=='biz'&&(u.self||'no')==='no'))hDet.push(`全國持有戶數未填，以分回非自住戶數 ${hCount} 戶計`);
-    (o.units||[]).forEach((u,i)=>{ const base=u.kind==='car'?Object.assign({},u,{self:firstHouse.self,use:firstHouse.use}):u; const R=houseRate(base,P,hCount); const v=uv[i]; hAnn+=v*R.r; hDet.push(`${u.kind==='car'?'車位（隨主建物）':'房屋'} 現值 ${fmtI(v)} × ${R.t} ${pct(R.r)} = ${fmtI(v*R.r)}`); });
+    const hCount=numOrNull(o.households)!==null?num(o.households):houses.filter(u=>u.use!=='biz').length;
+    let hAnn=0; const hDet=[], hr=[];
+    if(numOrNull(o.households)===null&&houses.length)hDet.push(`全國持有戶數未填，以分回房屋 ${hCount} 戶計`);
+    let firstR=null;
+    (o.units||[]).forEach((u,i)=>{ if(u.kind!=='car'){ hr[i]=houseRate(u,P,hCount,uv[i]); if(!firstR)firstR=hr[i]; } });
+    (o.units||[]).forEach((u,i)=>{ if(u.kind==='car')hr[i]=firstR||houseRate({use:'home',self:'no'},P,hCount,0);
+      const R=hr[i], v=uv[i]; hAnn+=v*R.r; hDet.push(`${u.kind==='car'?'車位（隨主建物）':'房屋'} 現值 ${fmtI(v)} × ${R.t} ${pct(R.r)} = ${fmtI(v*R.r)}`);
+      if(R.bad&&u.kind!=='car')W.push(`第 ${i+1} 戶勾自住，但全國持有 ${hCount} 戶超過 3 戶，不符自住條件，按非自住稅率計算`); });
     let hG=0,hR=0; const halfH=RI.halfOk?Math.max(P.halfYears,RI.houseExtYears):0;
     for(let y=1;y<=postYears;y++){ const half=y<=halfH; hG+=hAnn; hR+=half?hAnn/2:hAnn; hDet.push(`第 ${y} 年：${fmtI(half?hAnn/2:hAnn)}${half?'（減半）':''}`); }
     add('hold','housePost',`完工後房屋稅（${postYears} 年）`,hG,hR,hDet.join('\n'));
 
     // ③ 因後續買賣產生（參考試算，不列入合計）
-    const sDate=toDate(D.saleDate);
+    const sDate=o.saleOn?toDate(o.saleDate):null;
+    if(o.saleOn&&!sDate)W.push('已勾選「試算日後出售」但未填預計出售日');
     if(sDate&&L.trs.length){
       const pr=c.prices||{}, base=bEnd||tDate||toDate(D.calcDate);
       const gy=yearsBetween(base,sDate);
       const salePrice=numOrNull(o.salePriceWan)!==null?num(o.salePriceWan)*1e4:price*Math.pow(1+num(pr.saleGrowth)/100,gy);
       const ay=yearsBetween(toDate(D.calcDate),sDate), annF=Math.pow(1+num(pr.annGrowth)/100,ay);
       // 土增稅（出售保留土地；前次移轉現值仍為原取得時）
-      let sG=0,sR=0,Hs=0; const sDet=[`預計出售日 ${D.saleDate}；售價 ${fmtI(salePrice)} 元${numOrNull(o.salePriceWan)!==null?'（手動）':`（分回總價 × (1+${num(pr.saleGrowth)}%)^${gy.toFixed(1)}）`}`];
+      let sG=0,sR=0,Hs=0; const sDet=[`預計出售日 ${o.saleDate}；售價 ${fmtI(salePrice)} 元${numOrNull(o.salePriceWan)!==null?'（手動）':`（分回總價 × (1+${num(pr.saleGrowth)}%)^${gy.toFixed(1)}）`}`];
       const rightsFirst=c.devType==='urban-rights';
       L.trs.forEach((x,i)=>{ const t=x.t, a=x.area*L.r; if(a<=0)return;
         const cp=(cpiLookup(t.prevYM)??100)/100, E=num(t.prevValue)*cp*a, ann=num(x.p.ann)*annF, H=ann*a-E; Hs+=Math.max(0,H);
         const hs=toDate(t.holdStart)||rocToDate(t.prevYM), yrs=fullYears(hs,sDate), self=!!o.saleSelf;
         const G=lvtGeneral(H,E,yrs,P.lvtSelf,self), g=Math.max(0,G.tax), r=rightsFirst?g*(1-P.reliefRate):g; sG+=g; sR+=r;
-        sDet.push(`【${t.lot}｜前次移轉 ${t.prevYM}】保留土地 ${fmt2(a)} ㎡；出售時公告現值估 ${fmtI(ann)}（年增 ${num(pr.annGrowth)}%）；持有 ${yrs} 年；${G.txt} = ${fmtI(g)}${rightsFirst?`；權利變換更新後第一次移轉減徵 ${pct(P.reliefRate)} → ${fmtI(r)}`:''}`); });
+        sDet.push(`【${t.lot}｜前次移轉 ${t.prevYM}】出售時公告現值估 ${fmtI(ann)}（年增 ${num(pr.annGrowth)}%）；持有 ${yrs} 年；${G.txt} = ${fmtI(g)}${rightsFirst?`；權利變換更新後第一次移轉減徵 ${pct(P.reliefRate)} → ${fmtI(r)}`:''}`); });
       sDet.push('※ CPI 以目前表估算；實際依出售當月稅務專用表');
       items.push({grp:'sale',key:'lvtSale',label:'出售時土地增值稅',g:sG,r:sR,det:sDet.join('\n')});
       // 房地合一稅
@@ -644,10 +651,10 @@ function calcCase(c){
         let tax, how;
         if(o.saleSelf){ tax=Math.max(0,inc-P.rehSelfFree)*P.rehSelfRate; how=`自住房地：${fmtI(P.rehSelfFree)} 以內免稅，超過部分 ${pct(P.rehSelfRate)}`; }
         else { const rt=rehRate(yrs,urbanFirst,P); tax=Math.max(0,inc)*rt; how=`持有 ${yrs.toFixed(1)} 年（自合建前土地取得日起算）→ 稅率 ${pct(rt)}`; }
-        if(!num(o.landCost))W.push('③ 未填「合建前土地原始取得成本」，房屋部分房地合一稅以成本 0 估算（會高估）');
+        if(!num(o.landCost))W.push('③ 未填「原房地取得成本」，房屋部分房地合一稅以成本 0 估算（會高估）');
         items.push({grp:'sale',key:'rehSale',label:'出售時房地合一稅（房屋部分）',g:tax,r:tax,det:`合建前土地為舊制：土地部分免稅；分回房屋以登記日為取得日，適用新制（財政部說明）
   房屋部分售價 = ${fmtI(salePrice)} × 房屋占房地現值 ${pct(hs)} = ${fmtI(salePrice*hs)}
-  所得 = ${fmtI(salePrice*hs)} − 成本 ${fmtI(cost)}（原始取得成本 × 換出比例 ${pct(1-L.r)}${sRcv?` × (1 − 已收找補 ${pct(sRcv)})`:''}${tuPay?'＋補給建商的找補':''}）− 費用 ${fmtI(exp)} = ${fmtI(inc)}
+  所得 = ${fmtI(salePrice*hs)} − 成本 ${fmtI(cost)}（原房地取得成本中換出土地對應的部分${sRcv?` × (1 − 已收找補 ${pct(sRcv)})`:''}${tuPay?'＋補給建商的找補':''}）− 費用 ${fmtI(exp)} = ${fmtI(inc)}
   ${how} → ${fmtI(tax)}　※房地價格拆分與房屋成本認定方式待查證`});
       } else {
         const acq=L.trs.map(x=>tranAcq(x.t)).sort((a,b)=>a-b)[0], yrs=yearsBetween(acq,sDate);
@@ -658,8 +665,8 @@ function calcCase(c){
         let tax, how;
         if(o.saleSelf){ tax=Math.max(0,inc-P.rehSelfFree)*P.rehSelfRate; how=`自住房地：${fmtI(P.rehSelfFree)} 以內免稅，超過部分 ${pct(P.rehSelfRate)}（需符合設籍、持有 6 年等條件）`; }
         else { const rt=rehRate(yrs,urbanFirst,P); tax=Math.max(0,inc)*rt; how=`持有 ${yrs.toFixed(1)} 年（自合建前土地取得日起算）→ 稅率 ${pct(rt)}${yrs<=5?'（合建分回或參與都更／危老取得，5 年內適用 20%）':''}`; }
-        if(!num(o.landCost))W.push('③ 未填「新制土地原始取得成本」，出售時房地合一稅以成本 0 估算（會高估）');
-        items.push({grp:'sale',key:'rehSale',label:'出售時房地合一稅',g:tax,r:tax,det:`所得 = 售價 ${fmtI(salePrice)} − 成本 ${fmtI(cost)}（土地原始取得成本${sRcv?` × (1 − 已收找補比例 ${pct(sRcv)})`:''}${tuPay?'＋補給建商的找補':''}）− 費用 ${fmtI(exp)} − 土地漲價總數額 ${fmtI(Hs)} = ${fmtI(inc)}\n${how} → ${fmtI(tax)}`});
+        if(!num(o.landCost))W.push('③ 未填「原房地取得成本」，出售時房地合一稅以成本 0 估算（會高估）');
+        items.push({grp:'sale',key:'rehSale',label:'出售時房地合一稅',g:tax,r:tax,det:`所得 = 售價 ${fmtI(salePrice)} − 成本 ${fmtI(cost)}（原房地取得成本${sRcv?` × (1 − 已收找補比例 ${pct(sRcv)})`:''}${tuPay?'＋補給建商的找補':''}）− 費用 ${fmtI(exp)} − 土地漲價總數額 ${fmtI(Hs)} = ${fmtI(inc)}\n${how} → ${fmtI(tax)}`});
         // 持有期間門檻提醒
         const nx=[2,5,10].find(n=>n>yrs); if(nx){ const d=addYears(acq,nx); if((d-sDate)<=0.5*365.25*864e5&&d>sDate)W.push(`⏰ ③ ${ymdStr(d)} 持有滿 ${nx} 年，出售日若延到這天之後，房地合一稅率會降低`); }
       }
@@ -672,7 +679,9 @@ function calcCase(c){
     const tot={build:{g:0,r:0},hold:{g:0,r:0},sale:{g:0,r:0}};
     for(const it of items){ tot[it.grp].g+=it.g; tot[it.grp].r+=it.r; }
     tot.all={g:tot.build.g+tot.hold.g,r:tot.build.r+tot.hold.r};
-    owners.push({id:o.id,name:o.name,land:L,hv,price,items,tot,warnings:W,lux:LX});
+    const landEnd=L.trs.reduce((a,x)=>a+x.area*L.r*num(x.p.ann),0)*annEndF;   // 交屋年保留土地公告現值（② 內部顯示用）
+    const retA=L.ownArea*L.r, annAvg=retA>0?landEnd/retA:0;
+    owners.push({id:o.id,name:o.name,land:L,hv,price,items,tot,warnings:W,lux:LX,hr,hCount,landEnd,retA,annAvg});
   }
   const sum={build:{g:0,r:0},hold:{g:0,r:0},all:{g:0,r:0},sale:{g:0,r:0}};
   for(const x of owners){ if(!x.tot)continue; for(const k of ['build','hold','all','sale']){ sum[k].g+=x.tot[k].g; sum[k].r+=x.tot[k].r; } }
@@ -689,10 +698,10 @@ const SAVE_VERSION='tax-1.0';
 const today=()=>new Date().toISOString().slice(0,10);
 function newCase(){ return {
   version:SAVE_VERSION, name:'', city:'台北市', devType:'urban-agreement',
-  reliefs:{localConsent:false,inPeriod:false,landUsableDuringBuild:false,houseExtend:false},
-  dates:{calcDate:today(),transferDate:'',buildStart:'',buildEnd:'',postYears:2,reliefDeadline:'',saleDate:''},
+  reliefs:{localConsent:true,inPeriod:true,planFiled:true,landUsableDuringBuild:false,houseExtend:true},
+  dates:{calcDate:today(),transferDate:'',buildStart:'',buildEnd:'',postYears:2,reliefDeadline:''},
   allocation:{siteArea:'',totalSalePing:'',ownerRatio:''},
-  prices:{stdUnit:'',locRate:'',depr:0,unitPrice:'',carPrice:'',vatPayer:'owner',hlRatioManual:'',scrivener:0,struct:'RC',saleGrowth:0,annGrowth:0},
+  prices:{stdUnit:'',locRate:'',depr:0,unitPrice:'',carPrice:'',vatPayer:'owner',hlRatioManual:'',scrivener:35000,struct:'RC',saleGrowth:0,annGrowth:0},
   parcels:[], owners:[], paramOverrides:{}, snapshots:[]
 };}
 let C=newCase(), RES=null, seq=1;
@@ -800,18 +809,20 @@ function renderOwners(){
       <label class="f">土增稅稅率${ovrSel(P+'.lvtSelf',o.lvtSelf||'none','none',[['none','一般稅率'],['once','自用住宅（一生一次）'],['oneHouse','自用住宅（一生一屋）']])}</label>
       <label class="f">完工後地價稅${ovrChk(P+'.landSelfUse',o.landSelfUse,false,'自用住宅 2‰')}</label>
       <label class="f">保留土地比例（覆蓋）<input type="number" step="0.0001" placeholder="空白＝自動" class="${numOrNull(o.retainOverride)!==null?'ovr':''}" value="${esc(o.retainOverride)}" onchange="setO('${P}.retainOverride',this.value)"><span class="hint calc">${L?`自動：${pct(L.r)}（原持分 ${fmt2(L.ownArea)} ㎡，保留 ${fmt2(L.retainArea)} ㎡）`:''}</span>${numOrNull(o.qsLandPing)!==null?`<span class="hint">速算土地 ${fmt2(o.qsLandPing)} 坪 ≈ ${fmt2(num(o.qsLandPing)*P2M)} ㎡${L&&L.ownArea&&Math.abs(L.ownArea-num(o.qsLandPing)*P2M)>0.5?' <b class="bad">與謄本持分不符</b>':''}</span>`:''}</label>
-      <label class="f">互易營業稅 房屋占比（覆蓋，%）<input type="number" step="0.1" placeholder="空白＝${RES&&RES.hlManual!=null?'全案手動':'§21 計算'}" class="${numOrNull(o.hlOverride)!==null?'ovr':''}" value="${esc(o.hlOverride)}" onchange="setO('${P}.hlOverride',this.value)"><span class="hint calc">${R&&RES.hlOf&&RES.hlOf.get(o.id)?`§21 計算值：${pct(RES.hlOf.get(o.id).r21)}`:''}</span></label>
+      <label class="f">互易營業稅 房屋占比（覆蓋，%）<input type="number" step="0.1" placeholder="空白＝${RES&&RES.hlManual!=null?'全案手動':'§21 計算'}" class="${numOrNull(o.hlOverride)!==null?'ovr':''}" value="${esc(o.hlOverride)}" onchange="setO('${P}.hlOverride',this.value)"><span class="hint calc">${(()=>{ const H=R&&RES.hlOf&&RES.hlOf.get(o.id); if(!H)return ''; const w=x=>(x/1e4).toFixed(1);
+        return `§21 計算值：${pct(H.r21)}<br>＝ 房屋現值 ${w(H.hv)} 萬 × 1.05 ÷（房屋現值 ${w(H.hv)} 萬 × 1.05 ＋ 分回後土地 ${fmt2(R.retA)} ㎡ × ${w(R.annAvg)} 萬 ＝ ${w(H.landEndV)} 萬）`; })()}</span></label>
       <label class="f">代書費及雜支（覆蓋）<input type="number" placeholder="空白＝案件預設" class="${numOrNull(o.scrivener)!==null?'ovr':''}" value="${esc(o.scrivener)}" onchange="setO('${P}.scrivener',this.value)"></label>
-      <label class="f">全國持有房屋戶數（含分回）<input type="number" value="${esc(o.households)}" placeholder="空白＝分回非自住戶數" onchange="setO('${P}.households',this.value)"><span class="h">本人、配偶、未成年子女合計；決定非自住房屋稅率</span></label>
       <label class="f">找補：補給建商（元）<input type="number" class="${num(o.topUpPay)?'ovr':''}" value="${esc(o.topUpPay)}" onchange="setO('${P}.topUpPay',this.value)"><span class="h">多選坪數補差額；差額部分契稅 6%</span></label>
       <label class="f">找補：向建商收取（元）<input type="number" class="${num(o.topUpReceive)?'ovr':''}" value="${esc(o.topUpReceive)}" onchange="setO('${P}.topUpReceive',this.value)"><span class="h">少選坪數收差額；新制土地要報房地合一稅</span></label>
-      <label class="f">合建前土地原始取得成本（元）<input type="number" value="${esc(o.landCost)}" onchange="setOv('${P}.landCost',this.value)"><span class="h">當初買地的價格；房地合一稅計算成本用</span></label>
-      <label class="f">③ 預計售價（萬，選填）<input type="number" value="${esc(o.salePriceWan)}" placeholder="空白＝分回總價×漲幅" onchange="setOv('${P}.salePriceWan',this.value)"></label>
-      <label class="f">③ 出售時${ovrChk(P+'.saleSelf',o.saleSelf,false,'自住（土增 10%、房地合一 400 萬免稅）')}</label>
       <label class="f">其他${ovrChk(P+'.skip',o.skip,false,'法人／公有，不試算')}</label>
+      <label class="f">日後出售${ovrChk(P+'.saleOn',o.saleOn,false,'試算日後出售（參考，不列入合計）')}</label>
+      ${o.saleOn?`<label class="f">預計出售日<input type="date" value="${esc(o.saleDate||'')}" onchange="setO('${P}.saleDate',this.value)"></label>
+      <label class="f">預計售價（萬，選填）<input type="number" value="${esc(o.salePriceWan)}" placeholder="空白＝分回總價 × ① 房價年漲幅" onchange="setOv('${P}.salePriceWan',this.value)"></label>
+      <label class="f">出售時${ovrChk(P+'.saleSelf',o.saleSelf,false,'自住（土增 10%、房地合一 400 萬免稅）')}</label>`:''}
+      ${o.saleOn||num(o.topUpReceive)?`<label class="f">原房地取得成本（元）<input type="number" value="${esc(o.landCost)}" onchange="setOv('${P}.landCost',this.value)"><span class="h">當初買進舊房子的總價；繼承或贈與的，填當時的房屋評定現值＋土地公告現值。房地合一稅計算成本用</span></label>`:''}
     </div>
     <h3>土地取得紀錄（一筆＝謄本上一組「前次移轉現值＋歷次取得權利範圍」）</h3>
-    <div class="scroll"><table><tr><th>地號</th><th>權利範圍（分子／分母）</th><th>登記原因</th><th>前次移轉年月（民國）</th><th>前次移轉現值（元／㎡）</th><th>持有起算日</th><th>申報地價（元／㎡）</th><th>改良費用（元）</th><th></th></tr>
+    <div class="scroll"><table><tr><th>地號</th><th>權利範圍（分子／分母）</th><th>登記原因</th><th>前次移轉年月（民國）</th><th>前次移轉現值（元／㎡）</th><th>持有起算日</th><th>改良費用（元）</th><th></th></tr>
     ${(o.lands||[]).map((t,j)=>{const Q=`${P}.lands.${j}`;return `<tr>
       <td><select onchange="setOv('${Q}.lot',this.value)">${lotOpts.map(l=>`<option${l===t.lot?' selected':''}>${esc(l)}</option>`).join('')}${lotOpts.includes(t.lot)?'':`<option selected>${esc(t.lot||'')}</option>`}</select></td>
       <td style="white-space:nowrap"><input type="number" style="width:70px" value="${esc(t.num)}" onchange="setOv('${Q}.num',this.value)"> / <input type="number" style="width:70px" value="${esc(t.den)}" onchange="setOv('${Q}.den',this.value)"></td>
@@ -819,19 +830,20 @@ function renderOwners(){
       <td><input value="${esc(t.prevYM)}" placeholder="083/12" onchange="setO('${Q}.prevYM',this.value)"><span class="hint">CPI ${cpiLookup(t.prevYM)??'—'}</span></td>
       <td><input type="number" value="${esc(t.prevValue)}" onchange="setOv('${Q}.prevValue',this.value)"></td>
       <td><input type="date" class="${t.holdStart?'ovr':''}" value="${esc(t.holdStart)}" onchange="setO('${Q}.holdStart',this.value)"><span class="hint">空白＝前次移轉年月</span></td>
-      <td><input type="number" value="${esc(t.declaredLP)}" placeholder="空白＝公告地價×0.8" onchange="setOv('${Q}.declaredLP',this.value)"></td>
       <td><input type="number" value="${esc(t.improve)}" onchange="setOv('${Q}.improve',this.value)"></td>
       <td><button class="sm del" onclick="delRow('${P}.lands',${j})">刪除</button></td></tr>`;}).join('')}
     </table></div>
     <button class="sm" onclick="addLand(${i})">＋ 取得紀錄</button>
     <h3>分回單元（房屋、車位各一筆）</h3>
-    <div class="scroll"><table><tr><th>類型</th><th>坪數</th><th>總價（萬，空白＝單價推算）</th><th>用途</th><th>自住</th><th>高級住宅</th><th class="n">評定現值</th><th></th></tr>
+    <div style="margin:2px 0 6px">本人＋配偶＋未成年子女 全國持有房屋（含分回）<input type="number" min="1" step="1" style="width:70px" value="${esc(o.households)}" placeholder="${(o.units||[]).filter(u=>u.kind!=='car'&&u.use!=='biz').length||''}" onchange="setO('${P}.households',this.value)"> 戶
+      <span class="hint">空白＝分回房屋戶數。自住：全國 1 戶且現值 ≤ ${fmtI(paramsOf(C).houseSingleCap/1e4)} 萬 1%、3 戶以內 1.2%；非自住依戶數 3.2%～4.8%</span></div>
+    <div class="scroll"><table><tr><th>類型</th><th>坪數</th><th>總價（萬，空白＝單價推算）</th><th>用途</th><th>自住（房屋稅率）</th><th>高級住宅</th><th class="n">評定現值</th><th></th></tr>
     ${(o.units||[]).map((u,j)=>{const Q=`${P}.units.${j}`;return `<tr>
       <td><select onchange="setO('${Q}.kind',this.value)"><option value="house"${u.kind!=='car'?' selected':''}>房屋</option><option value="car"${u.kind==='car'?' selected':''}>車位</option></select></td>
       <td><input type="number" step="0.01" value="${esc(u.ping)}" onchange="setO('${Q}.ping',this.value)">${u.kind==='car'&&u.cars?`<span class="hint">約 ${fmt2(u.cars)} 位</span>`:''}</td>
       <td><input type="number" value="${esc(u.priceWan)}" onchange="setOv('${Q}.priceWan',this.value)"></td>
       <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.use',u.use||'home','home',[['home','住家用'],['biz','營業用']])}</td>
-      <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.self',u.self||'no','no',[['no','非自住'],['self','自住'],['single','全國單一自住']])}</td>
+      <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.self',u.self==='single'?'self':(u.self||'no'),'no',[['no','非自住'],['self','自住']])}${R&&R.hr&&R.hr[j]&&u.kind!=='car'?`<span class="hint${R.hr[j].bad?' bad':''}">${esc(R.hr[j].t)} ${pct(R.hr[j].r)}</span>`:''}</td>
       <td>${u.kind==='car'?'<span class="hint">—</span>':(()=>{ const X=LXo&&LXo[j], P5=paramsOf(C), on=isLux(u);
         if(X&&!X.rc&&u.use!=='biz')return '<span class="hint">非 RC，不適用</span>';
         if(u.use==='biz')return '<span class="hint">營業用不適用</span>';
@@ -841,11 +853,13 @@ function renderOwners(){
       <td><button class="sm del" onclick="delRow('${P}.units',${j})">刪除</button></td></tr>`;}).join('')}
     </table></div>
     <button class="sm" onclick="addUnit(${i},'house')">＋ 房屋</button> <button class="sm" onclick="addUnit(${i},'car')">＋ 車位</button>
+    ${R&&R.tot?(()=>{ const w=x=>(x/1e4).toFixed(1);
+      return `<div class="hint calc" style="margin-top:6px">分回房屋評定現值 ${w(R.hv)} 萬｜分回後土地公告現值 ${w(R.landEnd)} 萬（${fmt2(R.retA)} ㎡ × ${w(R.annAvg)} 萬，交屋年）｜合計 ${w(R.hv+R.landEnd)} 萬　<span class="wi">（保留比例 ${pct(R.land.r)}，${esc(R.land.rSrc)}；僅本頁顯示）</span></div>`; })():''}
     ${R?wHTML(R.warnings):''}
     ${R&&R.tot?`<div style="margin-top:8px"><span class="pill">合建＋持有 稅費（減徵後）${fmtI(R.tot.all.r)} 元</span></div>`:''}
   </div>`;}).join('') || `<p class="hint">${C.owners.length?'沒有符合的所有權人，按「清除」顯示全部。':'還沒有所有權人，按「＋ 新增所有權人」。'}</p>`;
 }
-function addLand(i){ const o=C.owners[i]; (o.lands=o.lands||[]).push({lot:(C.parcels[0]||{}).lot||'',num:'',den:'',cause:'買賣',prevYM:'',prevValue:'',holdStart:'',declaredLP:'',improve:''}); renderOwners(); }
+function addLand(i){ const o=C.owners[i]; (o.lands=o.lands||[]).push({lot:(C.parcels[0]||{}).lot||'',num:'',den:'',cause:'買賣',prevYM:'',prevValue:'',holdStart:'',improve:''}); renderOwners(); }
 function addUnit(i,kind){ const o=C.owners[i]; (o.units=o.units||[]).push({kind,ping:'',priceWan:'',use:'home',self:'no'}); renderOwners(); recalc(); }
 function delRow(path,j){ getK(C,path).splice(j,1); renderOwners(); recalc(); }
 
@@ -897,7 +911,7 @@ function renderPerson(){
   $('personOut').innerHTML=`<div class="card">
     ${title}
     <p>參加合建預估要繳 <b style="font-size:18px">${fmtI(t.all.r)}</b> 元${t.all.g-t.all.r>0.5?`，因適用減免比一般情況少繳 <b class="save">${fmtI(t.all.g-t.all.r)}</b> 元`:''}。</p>
-    <p class="hint">原持分 ${fmt2(L.ownArea)} ㎡；分回房屋 ${fmt2(L.salePing)} 坪；保留土地 ${fmt2(L.retainArea)} ㎡（${pct(L.r)}，${L.rSrc}）；換出土地 ${fmt2(L.ownArea-L.retainArea)} ㎡。試算基準日 ${esc(C.dates.calcDate||'—')}，CPI 表 ${cpiBase()} 版。</p>
+    <p class="hint">原持分 ${fmt2(L.ownArea)} ㎡；分回房屋 ${fmt2(L.salePing)} 坪。試算基準日 ${esc(C.dates.calcDate||'—')}，CPI 表 ${cpiBase()} 版。</p>
     ${wHTML(R.warnings)}
     <table>
       <tr><th>項目</th><th class="n">一般（未減免）</th><th class="n">減徵後</th><th class="n">省下</th></tr>
@@ -1129,8 +1143,18 @@ function loadProject(input){
 function loadData(d){
   if(!d||!Array.isArray(d.owners))throw new Error('不是稅費試算的專案檔');
   const base=newCase();
+  // 舊檔沒存到的欄位用舊預設（減免全不勾、代書費 0），新預設只用在新案件
+  base.reliefs={localConsent:false,inPeriod:false,planFiled:false,landUsableDuringBuild:false,houseExtend:false}; base.prices.scrivener=0;
   C=Object.assign(base,d,{reliefs:Object.assign(base.reliefs,d.reliefs),dates:Object.assign(base.dates,d.dates),allocation:Object.assign(base.allocation,d.allocation),prices:Object.assign(base.prices,d.prices)});
   C.owners.forEach(o=>{ if(!o.id)o.id=nid(); });
+  // 舊檔轉換：① 全案出售日 → 每位所有權人「試算日後出售」；自住「全國單一自住」→「自住」＋全國 1 戶
+  const oldSale=C.dates&&C.dates.saleDate;
+  C.owners.forEach(o=>{
+    if(oldSale&&o.saleOn==null){ o.saleOn=true; o.saleDate=oldSale; }
+    const us=o.units||[];
+    if(us.some(u=>u.self==='single')){ us.forEach(u=>{ if(u.self==='single')u.self='self'; }); if(numOrNull(o.households)===null)o.households=1; }
+  });
+  if(C.dates)delete C.dates.saleDate;
   FROZEN=(d.paramsUsed&&d.paramsUsed.schema==='tax-params-1'&&d.paramsUsed.version!==LIB.version)?d.paramsUsed:null;
   delete C.paramsUsed;
   P2_Q=''; P2_SEL=''; if($('p2Q'))$('p2Q').value=''; if($('p2Msg'))$('p2Msg').textContent='';
@@ -1174,13 +1198,13 @@ function docHTML(R){
     ${doorStr(o)?`<div style="font-size:18px;font-weight:700;margin:2px 0 4px">${esc(doorStr(o))}</div>`:''}
     <div class="meta">${esc(C.name||'')}｜所有權人：<b>${esc(o.name||'')}</b>${o.address?'｜住址 '+esc(o.address):''}<br>試算基準日 ${esc(D.calcDate||'')}｜開發方式：${DEV_NAME[C.devType]||''}</div>
     <div class="big">參加合建，預估您要負擔的稅費約 <b>${fmtI(t.all.r)}</b> 元${t.all.g-t.all.r>0.5?`<br>因適用都更減免，比一般情況少繳約 <b>${fmtI(t.all.g-t.all.r)}</b> 元`:''}</div>
-    <div class="meta">原土地持分 ${fmt2(R.land.ownArea)} ㎡；分回房屋 ${fmt2(R.land.salePing)} 坪；保留土地 ${fmt2(R.land.retainArea)} ㎡、換給建商 ${fmt2(R.land.ownArea-R.land.retainArea)} ㎡。</div>
+    <div class="meta">原土地持分 ${fmt2(R.land.ownArea)} ㎡；分回房屋 ${fmt2(R.land.salePing)} 坪。</div>
     <h2>① 因合建產生（一次性）</h2>
     <table><tr><th>項目</th><th class="n">一般</th><th class="n">適用減免後</th><th>說明</th></tr>${rows('build')}${sub('小計',t.build)}</table>
     <h2>② 因持有產生（興建期間與完工後 ${RES.postYears} 年）</h2>
     <table><tr><th>項目</th><th class="n">一般</th><th class="n">適用減免後</th><th>說明</th></tr>${rows('hold')}${sub('小計',t.hold)}</table>
     <table style="margin-top:8px"><tr class="tot"><td>合計</td><td class="n">${fmtI(t.all.g)}</td><td class="n">${fmtI(t.all.r)}</td><td class="ex">少繳 ${fmtI(t.all.g-t.all.r)} 元</td></tr></table>
-    ${($('docIncSale')&&$('docIncSale').checked&&R.items.some(it=>it.grp==='sale'))?`<h2>③ 日後出售時（參考，預計 ${esc(D.saleDate)} 出售，不含在上方合計）</h2>
+    ${($('docIncSale')&&$('docIncSale').checked&&R.items.some(it=>it.grp==='sale'))?`<h2>③ 日後出售時（參考，預計 ${esc(o.saleDate||'')} 出售，不含在上方合計）</h2>
     <table><tr><th>項目</th><th class="n">一般</th><th class="n">適用減免後</th><th>說明</th></tr>${rows('sale')}${sub('小計',t.sale)}</table>`:''}
     <div class="foot">
       <b>試算前提</b>：${RES.RI.lines.map(esc).join('；')}。${ests.length?'預估日期：'+ests.join('、')+'。':''}${annY?`公告現值採 ${esc(annY)} 年。`:''}物價指數採 ${cpiBase()} 稅務專用表。<br>
@@ -1314,7 +1338,7 @@ function parseDocImport(){
           const rec={lot,num:sh.num,den:sh.den,cause:w.cause||'',prevYM:normYM(tr.ym),prevValue:tr.value??'',holdStart:'',declaredLP:w.declared_lp??'',improve:'',regDate:w.reg_date||'',causeDate:w.cause_date||''};
           const dup=()=>{ const o=ref.get(); return o&&(o.lands||[]).some(x=>x.lot===lot&&x.prevYM===rec.prevYM&&+x.num===+rec.num&&+x.den===+rec.den); };
           const ex0=!ref.isNew&&dup();
-          acts.push({label:`${esc(w.name)}：取得紀錄 ${esc(lot)}`,detail:`${esc(rec.cause)}｜前次移轉 ${esc(rec.prevYM||'—')} ${rec.prevValue===''?'—':fmtI(rec.prevValue)} 元/㎡｜持分 ${sh.num}/${sh.den}｜申報地價 ${rec.declaredLP===''?'—':fmtI(rec.declaredLP)}${!tr.ym?'<br><b class="bad">謄本未列前次移轉現值，請手動補</b>':''}${ex0?'<br><span class="hint">已有相同紀錄</span>':''}`,def:!ex0,
+          acts.push({label:`${esc(w.name)}：取得紀錄 ${esc(lot)}`,detail:`${esc(rec.cause)}｜前次移轉 ${esc(rec.prevYM||'—')} ${rec.prevValue===''?'—':fmtI(rec.prevValue)} 元/㎡｜持分 ${sh.num}/${sh.den}${!tr.ym?'<br><b class="bad">謄本未列前次移轉現值，請手動補</b>':''}${ex0?'<br><span class="hint">已有相同紀錄</span>':''}`,def:!ex0,
             run:()=>{ const o=ref.get(); if(!o||dup())return; (o.lands=o.lands||[]).push(Object.assign({},rec)); if(!o.address&&w.address)o.address=w.address; if(!o.idMasked&&w.id)o.idMasked=w.id; }});
         }
       }

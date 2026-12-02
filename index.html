@@ -72,6 +72,22 @@ small.ref{color:#888}
 .doc table{font-size:12.5px}
 .doc td.ex{color:#555;font-size:12px}
 .doc .foot{font-size:11.5px;color:#666;margin-top:14px;border-top:1px solid var(--line);padding-top:8px}
+/* 手機：單欄、彈窗滿版、按鈕好按 */
+@media (max-width:640px){
+  body{font-size:15px}
+  main{padding:8px}
+  .card{padding:12px;border-radius:8px}
+  .grid{grid-template-columns:1fr}
+  .tabs{padding:4px 4px 0;gap:1px}
+  .tab{padding:7px 8px;font-size:13px;flex:1 1 auto;text-align:center}
+  .bar{gap:6px;padding:6px}
+  .bar button{padding:7px 9px;font-size:13px}
+  input,select,textarea{font-size:16px}  /* iOS 不自動放大 */
+  #qsModal .box,.modal .box{margin:0;border-radius:0;min-height:100%;padding:12px}
+  .modal table td,.modal table th{font-size:12px}
+  #sumOut table{font-size:12px}
+  .doc{padding:14px}
+}
 @page{size:A4;margin:14mm}
 @media print{
   header,.noprint,main>section{display:none!important}
@@ -147,10 +163,12 @@ small.ref{color:#888}
     <div class="grid">
       <label class="f">基地面積（㎡）<input type="number" id="c-siteArea" data-k="allocation.siteArea" step="0.01"></label>
       <label class="f">全案總銷坪（坪）<input type="number" id="c-totalSale" data-k="allocation.totalSalePing" step="0.01"><span class="h">從速算工具帶入或手填</span></label>
-      <label class="f">地主分配比（參考）<input type="number" id="c-ownerRatio" data-k="allocation.ownerRatio" step="0.001"><span class="h">僅供記錄；保留土地依各人分回坪計算</span></label>
+      <label class="f">地主分配比<input type="number" id="c-ownerRatio" data-k="allocation.ownerRatio" step="0.001"><span class="h">例 0.62。初估戶的分回坪 ＝ 總銷坪 × 分配比 ÷ 戶數；有謄本時僅供記錄</span></label>
     </div>
     <p class="hint">保留土地＝分回坪數 ÷ 全案總銷坪 × 基地面積；換出土地＝原持分 − 保留土地。個人可在 ② 覆蓋保留比例。</p>
   </div>
+
+  <div class="card" id="estCard" style="display:none;border-left:4px solid var(--warn)"></div>
 
   <div class="card"><h2>價格參數</h2>
     <div class="grid">
@@ -256,13 +274,15 @@ small.ref{color:#888}
   <h2 style="margin:0 0 6px;color:var(--teal);font-size:16px">謄本／稅單／地政雲端匯入</h2>
   <ol class="hint" style="margin:4px 0 10px;padding-left:20px">
     <li>按「複製提示詞」。</li>
-    <li>開 Claude 或 Gemini，貼上提示詞，並附上謄本 PDF 或截圖（土地、建物謄本、房屋稅單、地價稅單、地政網站截圖都可以，一次多份）。</li>
+    <li>開 Claude 或 Gemini，貼上提示詞，並附上謄本 PDF 或截圖（土地、建物謄本、房屋稅單、地價稅單、地政網站地號查詢截圖、都更處「土地建物數據」統計表都可以，一次多份）。</li>
     <li>把 AI 回覆的 JSON 整段貼到下面，按「解析」。</li>
+    <li>還沒有謄本？只要地號查詢截圖＋統計表，解析後勾「建立初估」，工具會先把土地均分給每一戶。</li>
   </ol>
   <div style="display:flex;gap:8px;margin-bottom:8px"><button class="pri" onclick="copyDocPrompt()">📋 複製提示詞</button><span id="docCopyMsg" class="hint" style="align-self:center"></span></div>
   <details style="margin-bottom:8px"><summary class="hint">查看提示詞內容</summary><pre id="docPromptPre" style="white-space:pre-wrap;font-size:12px;background:#f6f8f8;padding:8px;border-radius:6px;max-height:240px;overflow:auto"></pre></details>
   <textarea id="docPaste" style="width:100%;height:130px;font:12px monospace" placeholder="把 AI 回覆的 JSON 貼在這裡"></textarea>
   <div style="margin:8px 0"><button onclick="parseDocImport()">解析</button> <span id="docErr" class="bad"></span></div>
+  <div id="docEst"></div>
   <div class="scroll"><table id="docTbl"></table></div>
   <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">
     <button onclick="$('docModal').style.display='none'">關閉</button><button class="pri" id="docApplyBtn" style="display:none" onclick="applyDocImport()">套用勾選項目</button>
@@ -461,7 +481,16 @@ function autoCar(o,c){
   const ping=numOrNull(o.carPing)!==null?num(o.carPing):num(pr.carPing);
   return {kind:'car',auto:true,cars:n,ping:ping*n,priceWan:each*n,use:'home',self:'no'};
 }
-function effUnits(o,c){ const a=autoCar(o,c); return a?[...(o.units||[]),a]:(o.units||[]); }
+// 初估戶：前次移轉年月／現值的假設；分回坪 ＝ 總銷坪 × 地主分配比 ÷ 初估戶數
+function estYM(c){ const E=c.estimate||{}; if(E.prevYM){ const v=normYM(E.prevYM); if(v)return v; }
+  const d=toDate(c.dates&&c.dates.calcDate)||new Date(); const y=d.getFullYear()-1911-Math.round(num(E.yearsAgo??20));
+  return String(y).padStart(3,'0')+'/'+String(d.getMonth()+1).padStart(2,'0'); }
+function estPrev(c,p){ const E=c.estimate||{}; return numOrNull(E.prevValue)!==null?num(E.prevValue):Math.round(num(p.ann)*num(E.ratio??0.3)); }
+function estPing(c){ const n=(c.owners||[]).filter(o=>o.est).length, A=c.allocation||{}; return n?num(A.totalSalePing)*num(A.ownerRatio)/n:0; }
+function effUnits(o,c){
+  let us=o.units||[];
+  if(o.est){ const ep=estPing(c); us=us.map(u=>u.kind!=='car'&&numOrNull(u.ping)===null?Object.assign({},u,{ping:ep}):u); }
+  const a=autoCar(o,c); return a?[...us,a]:us; }
 // 非自住住家用依全國持有戶數累進（北市房屋稅徵收自治條例§4）
 // 自住只問「是／否」，稅率由全國持有戶數（本人＋配偶＋未成年子女）與房屋現值判斷：
 //   自住且全國 1 戶、現值 ≤ 上限 → 全國單一自住；自住且 3 戶以內 → 自住；自住但超過 3 戶 → 不符自住，按非自住累進
@@ -485,14 +514,15 @@ const ymdStr=d=>d?`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-
 // 每位所有權人的土地面積與保留比例
 function ownerLand(o,c,P){
   const parcels=Object.fromEntries((c.parcels||[]).map(p=>[p.lot,p]));
-  const trs=(o.lands||[]).map(t=>{
-    const p=parcels[t.lot]||{};
+  const trs=(o.lands||[]).map(t0=>{
+    const p=parcels[t0.lot]||{};
+    const t=t0.est?Object.assign({},t0,{prevYM:t0.prevYM||estYM(c),prevValue:numOrNull(t0.prevValue)!==null?t0.prevValue:estPrev(c,p)}):t0;
     const area=num(p.area)*shareVal(t.num,t.den);
     const declared = num(p.lp)*P.declaredRatio;   // 申報地價一律以公告地價 × 80%（2026-12-02 起不再逐筆填寫）
     return {t,p,area,declared};
   });
   const ownArea=trs.reduce((s,x)=>s+x.area,0);
-  const salePing=(o.units||[]).filter(u=>u.kind!=='car').reduce((s,u)=>s+num(u.ping),0);
+  const salePing=effUnits(o,c).filter(u=>u.kind!=='car').reduce((s,u)=>s+num(u.ping),0);
   const A=c.allocation||{};
   let retainArea = num(A.totalSalePing)>0 ? salePing/num(A.totalSalePing)*num(A.siteArea) : 0;
   let r = ownArea>0 ? Math.min(1,retainArea/ownArea) : 0;
@@ -525,6 +555,9 @@ function calcCase(c){
     if(o.skip){ owners.push({id:o.id,name:o.name,skip:true,items:[],tot:null,warnings:['不試算（法人或公有）']}); continue; }
     const L=lands[o.id], W=[], items=[];
     const add=(grp,key,label,g,r,det)=>items.push({grp,key,label,g:Math.max(0,g),r:Math.max(0,r),det});
+    if(o.est){ const E=c.estimate||{};
+      if(!estPing(c))W.push('初估：請在 ① 填全案總銷坪與地主分配比，才能算每戶分回坪');
+      W.push(`🏷 初估（未依謄本）：土地均分、前次移轉假設 ${estYM(c)}、${numOrNull(E.prevValue)!==null?fmtI(E.prevValue)+' 元／㎡':'目前公告現值 × '+pct(num(E.ratio??0.3))}`); }
     if(!L.trs.length)W.push('沒有土地取得紀錄');
     if(!L.salePing)W.push('沒有分回房屋（保留土地為 0）');
     // ① 土增稅：每筆取得紀錄
@@ -755,7 +788,7 @@ function bindCase(){
     if(el.type==='checkbox')el.checked=!!v; else el.value=v??'';
     el.onchange=()=>{ setK(C,k, el.type==='checkbox'?el.checked:el.value); recalc(); };
   });
-  renderParcels();
+  renderParcels(); renderEstCard();
 }
 function renderParcels(){
   const t=$('parcelTbl');
@@ -868,7 +901,7 @@ function renderOwners(){
     <div class="scroll"><table><tr><th>類型</th><th>坪數</th><th>總價（萬，空白＝單價推算）</th><th>用途</th><th>自住（房屋稅率）</th><th>高級住宅</th><th class="n">評定現值</th><th></th></tr>
     ${(o.units||[]).map((u,j)=>{const Q=`${P}.units.${j}`;return `<tr>
       <td><select onchange="setO('${Q}.kind',this.value)"><option value="house"${u.kind!=='car'?' selected':''}>房屋</option><option value="car"${u.kind==='car'?' selected':''}>車位</option></select></td>
-      <td><input type="number" step="0.01" value="${esc(u.ping)}" onchange="setO('${Q}.ping',this.value)">${u.kind==='car'&&u.cars?`<span class="hint">約 ${fmt2(u.cars)} 位</span>`:''}</td>
+      <td><input type="number" step="0.01" value="${esc(u.ping)}"${o.est&&u.kind!=='car'?` placeholder="初估 ${fmt2(estPing(C))}"`:''} onchange="setO('${Q}.ping',this.value)">${u.kind==='car'&&u.cars?`<span class="hint">約 ${fmt2(u.cars)} 位</span>`:''}</td>
       <td><input type="number" value="${esc(u.priceWan)}" onchange="setOv('${Q}.priceWan',this.value)"></td>
       <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.use',u.use||'home','home',[['home','住家用'],['biz','營業用']])}</td>
       <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.self',u.self==='single'?'self':(u.self||'no'),'no',[['no','非自住'],['self','自住']])}${R&&R.hr&&R.hr[j]&&u.kind!=='car'?`<span class="hint${R.hr[j].bad?' bad':''}">${esc(R.hr[j].t)} ${pct(R.hr[j].r)}</span>`:''}</td>
@@ -908,6 +941,7 @@ function recalc(flash){
   $('c-hlRatio').classList.toggle('ovr',RES.hlManual!=null);
   $('reliefList').innerHTML='<b>本案適用減免清單</b><br>'+RES.RI.lines.map(esc).join('<br>');
   if($('p2').classList.contains('on'))renderOwners();
+  if($('p1').classList.contains('on')&&document.activeElement&&!$('estCard').contains(document.activeElement))renderEstCard();
   renderPickOwner(); if($('p3').classList.contains('on'))renderPerson();
   if($('p4').classList.contains('on'))renderSummary();
   if($('p5').classList.contains('on'))renderParams();
@@ -946,6 +980,7 @@ function renderPerson(){
   const t=R.tot;
   $('personOut').innerHTML=`<div class="card">
     ${title}
+    ${ownerOf(id).est?'<p class="warn">初估：尚未依謄本，持分以均分估算、土增稅以假設的前次移轉現值估算，僅供參考。</p>':''}
     <p>參加合建預估要繳 <b style="font-size:18px">${fmtI(t.all.r)}</b> 元${t.all.g-t.all.r>0.5?`，因適用減免比一般情況少繳 <b class="save">${fmtI(t.all.g-t.all.r)}</b> 元`:''}。</p>
     <p class="hint">原持分 ${fmt2(L.ownArea)} ㎡；分回房屋 ${fmt2(L.salePing)} 坪。試算基準日 ${esc(C.dates.calcDate||'—')}，CPI 表 ${cpiBase()} 版。</p>
     ${wHTML(R.warnings)}
@@ -984,7 +1019,7 @@ function renderSummary(){
   const tot=k=>RES.owners.reduce((s,R)=>s+(sumVals(R,k,'r')||0),0);
   const totG=k=>RES.owners.reduce((s,R)=>s+(sumVals(R,k,'g')||0),0);
   const foot=`<tr class="tot"><td></td><td></td><td>全案合計</td><td class="n">${fmt2(RES.owners.reduce((s,R)=>s+(R.land?R.land.ownArea:0),0))}</td><td class="n">${fmt2(RES.owners.reduce((s,R)=>s+(R.land?R.land.salePing:0),0))}</td>${cols.map(([k])=>`<td class="n">${fmtI(tot(k))}${showG&&totG(k)-tot(k)>0.5?`<br><small class="ref">${fmtI(totG(k))}</small>`:''}</td>`).join('')}<td class="n save">${fmtI(RES.sum.all.g-RES.sum.all.r)}</td></tr>`;
-  $('sumOut').innerHTML=`<p class="hint">金額為減徵後${showG?'（灰字＝一般未減免）':''}；② 以完工後 ${RES.postYears} 年計。互易營業稅房屋占比：${RES.hlManual!=null?`全案手動 ${RES.hlManual}%`:RES.hlMin!=null?`依§21 各戶計算 ${pct(RES.hlMin)}～${pct(RES.hlMax)}`:'—'}。${cols.some(c=>c[0]==='S')?'③ 出售參考不列入合計。':''}依門牌排序；<span class="bad">⚠</span>＝缺資料或條件有風險，<span class="wi">ⓘ</span>＝純資訊（豪宅認定、持有快滿年限），滑鼠停上去看內容。</p><table>${head}${body}${foot}</table>`;
+  $('sumOut').innerHTML=`${C.owners.some(o=>o.est)?`<p class="warn">初估：${C.owners.filter(o=>o.est).length} 戶尚未依謄本（土地均分、前次移轉為假設），全案合計可參考，個別數字不準。</p>`:''}<p class="hint">金額為減徵後${showG?'（灰字＝一般未減免）':''}；② 以完工後 ${RES.postYears} 年計。互易營業稅房屋占比：${RES.hlManual!=null?`全案手動 ${RES.hlManual}%`:RES.hlMin!=null?`依§21 各戶計算 ${pct(RES.hlMin)}～${pct(RES.hlMax)}`:'—'}。${cols.some(c=>c[0]==='S')?'③ 出售參考不列入合計。':''}依門牌排序；<span class="bad">⚠</span>＝缺資料或條件有風險，<span class="wi">ⓘ</span>＝純資訊（豪宅認定、持有快滿年限），滑鼠停上去看內容。</p><div class="scroll"><table>${head}${body}${foot}</table></div>`;
   renderSnapshots();
 }
 // 試算快照：各里程碑存一次，之後與目前結果並排比較
@@ -1236,7 +1271,8 @@ function docHTML(R){
   if(D.transferDate)ests.push(`土地移轉日 ${D.transferDate}`); if(D.buildEnd)ests.push(`完工交屋日 ${D.buildEnd}`);
   const annY=[...new Set((C.parcels||[]).map(p=>p.annYear).filter(Boolean))].join('、');
   return `<div class="doc">
-    <h1>都更合建 稅費試算說明</h1>
+    <h1>都更合建 稅費試算說明${o.est?'（初估）':''}</h1>
+    ${o.est?'<div style="color:#B5651D;font-size:12.5px;margin-bottom:4px">初估：尚未依土地謄本，持分以平均估算、土地增值稅以假設的取得年份與價格估算，實際金額會不同。</div>':''}
     ${doorStr(o)?`<div style="font-size:18px;font-weight:700;margin:2px 0 4px">${esc(doorStr(o))}</div>`:''}
     <div class="meta">${esc(C.name||'')}｜所有權人：<b>${esc(o.name||'')}</b>${o.address?'｜住址 '+esc(o.address):''}<br>試算基準日 ${esc(D.calcDate||'')}｜開發方式：${DEV_NAME[C.devType]||''}</div>
     <div class="big">參加合建，預估您要負擔的稅費約 <b>${fmtI(t.all.r)}</b> 元${t.all.g-t.all.r>0.5?`<br>因適用都更減免，比一般情況少繳約 <b>${fmtI(t.all.g-t.all.r)}</b> 元`:''}</div>
@@ -1295,8 +1331,8 @@ function downloadCard(id){
 // ════════════════════════════════════════════════════════════════
 // 謄本／稅單／地政雲端：提示詞 → AI 回 JSON → 貼回預覽 → 套用
 // ════════════════════════════════════════════════════════════════
-const DOC_PROMPT_VER='doc-1';
-const DOC_PROMPT=`你是台灣地政資料整理助手。我會附上一份或多份檔案（土地登記謄本、建物登記謄本、房屋稅單、地價稅單、地政網站地號查詢截圖），可能是 PDF 或圖片。
+const DOC_PROMPT_VER='doc-2';
+const DOC_PROMPT=`你是台灣地政資料整理助手。我會附上一份或多份檔案（土地登記謄本、建物登記謄本、房屋稅單、地價稅單、地政網站地號查詢截圖、都市更新處的「土地建物數據」統計表截圖），可能是 PDF 或圖片。
 請逐份判斷類型並抄出指定欄位，最後只輸出一個 JSON 陣列（每份檔案一個物件，依檔案順序），不要輸出任何其他文字。
 
 類型 land（土地登記謄本）：
@@ -1330,7 +1366,8 @@ const DOC_PROMPT=`你是台灣地政資料整理助手。我會附上一份或�
 
 類型 house_tax（房屋稅繳款書）：type、door（房屋坐落）、year（課稅年度）、value（課稅現值，元）、rate_text（稅率或稅率類別原文，例如「自住 1.2%」）、tax（應納稅額）
 類型 land_tax（地價稅繳款書）：type、year、lots（地號陣列）、taxable_value（課稅地價總額，元）、rate_text（稅率原文，例如「自用住宅用地 2‰」）、tax
-類型 parcel（地政網站的單一地號查詢畫面）：type、lot、area_m2、ann（公告現值）、ann_ym、lp（公告地價）、lp_ym
+類型 parcel（地政網站的單一地號查詢畫面，例如「整合資訊查詢結果」的土地分頁）：type、lot（段名＋小段＋地號，例如「龍泉段一小段0848-0000」）、area_m2、ann（公告現值）、ann_ym、lp（公告地價）、lp_ym、zone（使用分區，照抄）
+類型 stats（都市更新處查詢範圍的「土地建物數據」統計表）：type、land_count（土地登記筆數）、land_area_m2（土地登記總面積）、land_owners（土地私有人數）、building_count（建物登記筆數）、building_area_m2（建物登記總面積）、building_owners（建物私有人數）
 都不是：{"type":"unknown"}
 
 規則：
@@ -1339,8 +1376,41 @@ const DOC_PROMPT=`你是台灣地政資料整理助手。我會附上一份或�
 3. 日期一律寫民國年，格式 "YYY/MM/DD" 或 "YYY/MM"，年份補滿三位（例如 "076/05/25"）。
 4. 姓名、統一編號照文件上的遮蔽樣子抄，不要補全或猜測。
 5. 單位不是平方公尺或元／平方公尺（例如坪、元／坪）時，該欄填 null。`;
-let DI=null;
-function openDocImport(){ $('docPromptPre').textContent=DOC_PROMPT; $('docErr').textContent=''; $('docTbl').innerHTML=''; $('docApplyBtn').style.display='none'; $('docModal').style.display='block'; }
+let DI=null, DI_EST=null;
+// ── 初估（沒有謄本）：土地均分給 n 戶，前次移轉以「幾年前＋目前公告現值 × 比例」假設；之後匯入謄本可整批移除 ──
+function buildEstimate(o){
+  const old=C.estimate||{};
+  C.estimate={on:true,mode:o.mode||old.mode||'unit',n:o.n||old.n,yearsAgo:o.yearsAgo??old.yearsAgo??20,ratio:o.ratio??old.ratio??0.3,prevYM:old.prevYM||'',prevValue:old.prevValue??'',stats:o.stats||old.stats||null};
+  const E=C.estimate, n=Math.max(1,Math.round(num(E.n))), w=String(n).length<2?2:String(n).length;
+  C.owners=C.owners.filter(x=>!x.est);
+  for(let k=1;k<=n;k++){
+    const nm=(E.mode==='person'?'地主 ':'戶 ')+String(k).padStart(w,'0');
+    C.owners.push({id:nid(),name:nm,est:true,idMasked:'',address:'',households:'',lvtSelf:'none',landSelfUse:false,skip:false,retainOverride:'',scrivener:'',
+      lands:C.parcels.map(p=>({lot:p.lot,num:1,den:n,cause:'買賣',prevYM:'',prevValue:'',holdStart:'',improve:'',est:true})),
+      units:[{kind:'house',ping:'',priceWan:'',use:'home',self:'no'}],buildings:[]});
+  }
+  if(!num(C.allocation.siteArea)){ const s=C.parcels.reduce((a,p)=>a+num(p.area),0); if(s)C.allocation.siteArea=Math.round(s*100)/100; }
+}
+function regenEstimate(){ if(!C.estimate)return; if(!confirm(`依目前設定重新產生 ${C.estimate.n} 個初估戶？（手動改過的初估戶資料會被清掉）`))return; buildEstimate({}); bindCase(); recalc(); renderOwners(); recalc(); }
+function setEst(k,v){ C.estimate[k]=v; renderEstCard(); recalc(); }
+function renderEstCard(){
+  const el=$('estCard'); if(!el)return; const E=C.estimate;
+  if(!E||!C.owners.some(o=>o.est)){ el.style.display='none'; el.innerHTML=''; return; }
+  const n=C.owners.filter(o=>o.est).length, ym=estYM(C), ep=estPing(C), p0=C.parcels[0];
+  el.style.display=''; el.innerHTML=`<h2>初估（沒有謄本）</h2>
+    <p class="warn" style="margin-top:0">目前有 ${n} 個初估戶：土地均分、土增稅用假設的前次移轉。全案總額可參考，單一地主的數字不準。匯入謄本後可整批換成實際資料。</p>
+    <div class="grid">
+      <label class="f">均分方式<input value="${E.mode==='person'?'按人':'按戶'}（${E.n}）" disabled><span class="h">要改戶數按下方「重新產生」</span></label>
+      <label class="f">戶數／人數<input type="number" min="1" step="1" value="${esc(E.n)}" onchange="C.estimate.n=this.value"></label>
+      <label class="f">假設前次移轉在幾年前<input type="number" step="1" value="${esc(E.yearsAgo)}" onchange="setEst('yearsAgo',this.value)"><span class="h">＝ ${esc(ym)}</span></label>
+      <label class="f">前次移轉現值 ＝ 目前公告現值 ×（%）<input type="number" step="1" value="${esc(Math.round(num(E.ratio)*1000)/10)}" onchange="setEst('ratio',num(this.value)/100)"><span class="h">${p0?`例：${esc(p0.lot)} ＝ ${fmtI(estPrev(C,p0))} 元／㎡`:''}；溫州校準 20 年＋30%</span></label>
+      <label class="f">或直接指定前次移轉年月<input value="${esc(E.prevYM||'')}" placeholder="空白＝依幾年前" onchange="setEst('prevYM',this.value)"></label>
+      <label class="f">或直接指定前次移轉現值（元／㎡）<input type="number" value="${esc(E.prevValue??'')}" placeholder="空白＝依比例" onchange="setEst('prevValue',this.value)"></label>
+    </div>
+    <p class="hint">每戶分回坪 ＝ 全案總銷坪 × 地主分配比 ÷ ${n} ＝ <b>${ep?fmt2(ep)+' 坪':'（請在上方「分配與土地移轉比例」填總銷坪與地主分配比）'}</b>；單價用「選屋單價」。</p>
+    <button onclick="regenEstimate()">依目前戶數重新產生初估戶</button>`;
+}
+function openDocImport(){ $('docPromptPre').textContent=DOC_PROMPT; $('docErr').textContent=''; $('docTbl').innerHTML=''; DI_EST=null; if($('docEst'))$('docEst').innerHTML=''; $('docApplyBtn').style.display='none'; $('docModal').style.display='block'; }
 async function copyDocPrompt(){ try{ await navigator.clipboard.writeText(DOC_PROMPT); $('docCopyMsg').textContent='✓ 已複製'; }catch(_){ $('docCopyMsg').textContent='無法自動複製，請展開下方內容手動複製'; } }
 function parseShare(s){ const m=String(s||'').replace(/\s/g,'').match(/^(\d+(?:\.\d+)?)\/(\d+(?:\.\d+)?)$/); if(m)return {num:+m[1],den:+m[2]}; const m2=String(s||'').match(/(\d+)分之(\d+)/); return m2?{num:+m2[2],den:+m2[1]}:null; }
 const rocY=s=>{ const m=String(s||'').match(/^(\d{2,3})/); return m?String(+m[1]):''; };
@@ -1363,10 +1433,12 @@ function parseDocImport(){
     const k=okey(name,id); if(!pendingOwners[k]){ pendingOwners[k]={name,idMasked:id||'',address:address||''};
       acts.push({label:`新增所有權人 ${esc(name)}`,detail:`${esc(id||'')}｜${esc(address||'')}`,def:true,run:()=>{ if(!pendingOwners[k].obj){ const o={id:nid(),name,idMasked:id||'',address:address||'',households:'',lvtSelf:'none',landSelfUse:false,skip:false,retainOverride:'',scrivener:'',lands:[],units:[],buildings:[]}; C.owners.push(o); pendingOwners[k].obj=o; } }}); }
     return {get:()=>pendingOwners[k].obj||findOwnerBy(name,id),isNew:true}; };
-  let unknown=0;
+  let unknown=0, stats=null, sawLandOwners=false, nParcel=0;
   for(const d of arr){
     const t=d&&d.type;
-    if(t==='land'||t==='parcel'){
+    if(t==='stats'){ stats=d; continue; }
+    if(t==='land'&&(d.owners||[]).length)sawLandOwners=true;
+    if(t==='land'||t==='parcel'){ nParcel++;
       const lot=String(d.lot||'').trim(); if(!lot){unknown++;continue;}
       const ex=C.parcels.find(p=>p.lot===lot);
       const val={area:d.area_m2??'',ann:d.ann??'',annYear:rocY(d.ann_ym),lp:d.lp??(ex?ex.lp:''),lpYear:d.lp_ym?rocY(d.lp_ym):(ex?ex.lpYear:'')};
@@ -1399,7 +1471,25 @@ function parseDocImport(){
     } else unknown++;
   }
   if(unknown)acts.push({label:`略過 ${unknown} 份`,detail:'類型無法判斷或缺少地號',def:false,run:null});
-  if(!acts.length){ $('docErr').textContent='沒有可匯入的資料'; return; }
+  // 有真正的土地謄本、案件裡還有初估戶 → 預設移除初估戶
+  const nEst=C.owners.filter(o=>o.est).length;
+  if(sawLandOwners&&nEst)acts.unshift({label:`移除初估的 ${nEst} 戶`,detail:'改用謄本上的實際所有權人與持分',def:true,run:()=>{ C.owners=C.owners.filter(o=>!o.est); if(C.estimate)C.estimate.on=false; }});
+  // 沒有謄本（只有地號查詢／統計表）→ 提供「建立初估」
+  DI_EST=null; $('docEst').innerHTML='';
+  if(!sawLandOwners&&(stats||nParcel)&&!C.owners.some(o=>!o.est)){
+    const nb=stats&&+stats.building_count||'', np=stats&&+stats.land_owners||'';
+    DI_EST={stats};
+    $('docEst').innerHTML=`<div class="card" style="background:#fffaf0;margin:8px 0">
+      <label class="chk" style="font-weight:600;color:var(--ink)"><input type="checkbox" id="deOn" checked>沒有謄本，建立初估（土地均分給每一戶）</label>
+      ${stats?`<div class="hint" style="margin:4px 0">統計表：土地 ${esc(stats.land_count??'—')} 筆 ${fmt2(stats.land_area_m2)} ㎡、私有 ${esc(stats.land_owners??'—')} 人；建物 ${esc(stats.building_count??'—')} 筆 ${fmt2(stats.building_area_m2)} ㎡</div>`:''}
+      <div class="grid" style="margin-top:6px">
+        <label class="f">均分方式<select id="deMode" onchange="$('deN').value=this.value==='unit'?'${nb}':'${np}'"><option value="unit">按戶（建物 ${nb||'?'} 戶）</option><option value="person">按人（私有 ${np||'?'} 人）</option></select></label>
+        <label class="f">戶數／人數<input type="number" id="deN" min="1" step="1" value="${nb||np}"></label>
+        <label class="f">假設前次移轉在幾年前<input type="number" id="deY" step="1" value="20"></label>
+        <label class="f">前次移轉現值 ＝ 目前公告現值 ×（%）<input type="number" id="deR" step="1" value="30"><span class="h">以溫州謄本校準：20 年前＋30%，全案土增稅只差約 2%</span></label>
+      </div></div>`;
+  }
+  if(!acts.length&&!DI_EST){ $('docErr').textContent='沒有可匯入的資料'; return; }
   DI=acts;
   $('docTbl').innerHTML='<tr><th>套用</th><th>項目</th><th>內容</th></tr>'+acts.map((a,i)=>`<tr><td>${a.run?`<input type="checkbox" id="di${i}"${a.def?' checked':''}>`:''}</td><td>${a.label}</td><td style="font-size:12.5px">${a.detail}</td></tr>`).join('');
   $('docApplyBtn').style.display='';
@@ -1407,6 +1497,11 @@ function parseDocImport(){
 function applyDocImport(){
   if(!DI)return; let n=0;
   DI.forEach((a,i)=>{ const cb=$('di'+i); if(a.run&&cb&&cb.checked){ a.run(); n++; } });
+  if(DI_EST&&$('deOn')&&$('deOn').checked){
+    const N=Math.round(num($('deN').value));
+    if(N>0){ buildEstimate({mode:$('deMode').value,n:N,yearsAgo:num($('deY').value)||20,ratio:(numOrNull($('deR').value)??30)/100,stats:DI_EST.stats}); n++; }
+  }
+  DI_EST=null; $('docEst').innerHTML='';
   // 自動清掉新所有權人預設的空白分回單元以外的東西：不需要
   C.source=Object.assign(C.source||{},{docPrompt:DOC_PROMPT_VER});
   $('docModal').style.display='none'; DI=null; $('docPaste').value='';

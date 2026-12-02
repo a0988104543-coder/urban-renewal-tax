@@ -565,12 +565,13 @@ function calcCase(c){
     const price=EU.reduce((s,u)=>s+unitPriceYuan(u,c),0);
     const priceCar=EU.filter(u=>u.kind==='car').reduce((s,u)=>s+unitPriceYuan(u,c),0), priceHouse=price-priceCar, hvHouse=hv-hvCar;
     const tuPay=num(o.topUpPay), tuRcv=num(o.topUpReceive);
-    // 交換契稅：房屋核定契價與換出土地公告現值等值部分 2%；契價超過土地公告現值的差額按買賣 6%（各地稅務局說明，契稅條例§6）
-    const landOutV=L.trs.reduce((s,x)=>s+x.area*(1-L.r)*num(x.p.ann),0);
-    const exV=Math.min(hv,landOutV), dfV=Math.max(0,hv-landOutV);
+    // 交換契稅（契稅條例§6）：以土地換分回房屋一律按交換 2%；只有地主實際「補給建商」現金找補時，
+    // 該差額價款對應的契價按買賣 6%（以找補 ÷ 分回總價 的比例拆契價；計稅基礎待確認）。2026-12-02 使用者決定。
+    const cashS=tuPay>0&&price>0?Math.min(1,tuPay/price):0;
+    const dfV=hv*cashS, exV=hv-dfV;
     const dG=exV*P.deedExchange+dfV*P.deedBuy, dR=exV*P.deedExchange*(RI.agreeRelief?1-P.reliefRate:1)+dfV*P.deedBuy;
-    dDet.push(`房屋契價${dfV>0?`超過換出土地公告現值 ${fmtI(dfV)}，差額按買賣 ${pct(P.deedBuy)}（不適用協議合建減徵）`:'未超過換出土地公告現值，全部按交換稅率'}`);
-    dDet.push(`契稅 = 等值部分 ${fmtI(exV)} × ${pct(P.deedExchange)}${dfV>0?` + 差額 ${fmtI(dfV)} × ${pct(P.deedBuy)}`:''} = ${fmtI(dG)}${RI.agreeRelief?`；交換部分減徵 ${pct(P.reliefRate)} 後 ${fmtI(dR)}`:''}`);
+    dDet.push(dfV>0?`補給建商現金找補 ${fmtI(tuPay)} 元（占分回總價 ${pct(cashS)}）：對應契價 ${fmtI(dfV)} 按買賣 ${pct(P.deedBuy)}（不適用協議合建減徵）`:'以土地交換分回，全部按交換稅率');
+    dDet.push(`契稅 = 交換部分 ${fmtI(exV)} × ${pct(P.deedExchange)}${dfV>0?` + 現金差額部分 ${fmtI(dfV)} × ${pct(P.deedBuy)}`:''} = ${fmtI(dG)}${RI.agreeRelief?`；交換部分減徵 ${pct(P.reliefRate)} 後 ${fmtI(dR)}`:''}`);
     add('build','deed',dfV>0?'契稅（交換＋差額）':'契稅（交換）',dG,dR,dDet.join('\n'));
     // ① 互易營業稅
     if(c.prices.vatPayer==='owner'){

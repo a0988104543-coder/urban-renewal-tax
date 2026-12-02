@@ -179,6 +179,14 @@ small.ref{color:#888}
 
 <!-- ② 所有權人 -->
 <section class="page" id="p2">
+  <div class="card noprint" style="display:flex;gap:10px;align-items:end;flex-wrap:wrap">
+    <label class="f" style="min-width:360px">顯示（門牌｜所有權人）<select id="p2Pick" onchange="p2Show()"></select></label>
+    <form class="f" onsubmit="p2Search();return false" style="display:flex;gap:6px;align-items:end;margin:0">
+      <label class="f">搜尋（門牌或姓名）<input id="p2Q" placeholder="例：19弄、3號2樓、王" style="width:200px"></label>
+      <button type="submit">搜尋</button><button type="button" class="sm" onclick="p2Clear()">清除</button>
+    </form>
+    <span class="hint" id="p2Msg"></span>
+  </div>
   <div class="noprint" style="margin-bottom:10px"><button class="pri" onclick="addOwner()">＋ 新增所有權人</button>
   <span class="hint">黃底＝與預設值不同的設定（按 ↺ 恢復預設）</span></div>
   <div id="ownerList"></div>
@@ -405,28 +413,30 @@ function unitPriceYuan(u,c){
   if(numOrNull(u.priceWan)!==null)return num(u.priceWan)*1e4;
   return u.kind==='car'?num(pr.carPrice)*1e4*(num(u.cars)||1):num(u.ping)*num(pr.unitPrice)*1e4;
 }
-// 高級住宅（北市）：RC 以上、住宅用途、按戶認定房地總價 ≥ 門檻。
+// 高級住宅（北市）：RC 以上、住宅用途、按戶認定房地總價 ≥ 門檻；實際是否單獨一戶分回由使用者判斷，故改為勾選。
 // 車位計入：該戶登記面積（不含車位）80 坪以下計 2 位、160 坪以下 3 位、超過 4 位；不足者全數計入。
-// 回傳每個單元的 {prem 加價%, auto 是否自動, total 認定總價, cars 計入位數}
+// 是否認定由使用者勾選（u.lux，預設不勾）；加價固定用參數 luxPremium。總價達門檻只提示。
+// 回傳每個單元的 {prem 加價%, on 是否勾選, rc, over 是否達門檻, total 認定總價, cars 計入位數}
+const isLux=u=>u.lux!=null&&u.lux!==''?u.lux===true||u.lux==='true':num(u.premium)>0; // 舊檔：有填加價% 視為勾選
 function luxInfo(o,c,P){
-  const units=o.units||[], out=units.map(()=>({prem:0,auto:true,total:0,cars:0}));
+  const units=o.units||[], out=units.map(()=>({prem:0,on:false,rc:false,over:false,total:0,cars:0}));
   const rc=(c.prices&&c.prices.struct||'RC')==='RC';
   // 車位池：每位價格
   const pool=[]; units.forEach(u=>{ if(u.kind==='car'){ const n=Math.max(1,Math.round(num(u.cars)||1)); const each=unitPriceYuan(u,c)/n; for(let i=0;i<n;i++)pool.push(each); } });
   units.forEach((u,i)=>{
-    if(numOrNull(u.premium)!==null){ out[i]={prem:num(u.premium),auto:false,total:0,cars:0}; return; }
     if(u.kind==='car'||u.use==='biz')return;
     const lim=num(u.ping)<=80?2:num(u.ping)<=160?3:4;
     const take=pool.splice(0,lim);
     const total=unitPriceYuan(u,c)+take.reduce((s,x)=>s+x,0);
-    out[i]={prem:(rc&&total>=P.luxThreshold)?P.luxPremium:0,auto:true,total,cars:take.length};
+    const on=rc&&isLux(u);
+    out[i]={prem:on?P.luxPremium:0,on,rc,over:rc&&total>=P.luxThreshold,total,cars:take.length};
   });
   return out;
 }
-function unitValue(u,c,P,prem){ // 房屋評定現值；prem＝加價%（未給時用手動欄位）
+function unitValue(u,c,P,prem){ // 房屋評定現值；prem＝加價%
   const pr=c.prices||{};
   const m2=num(u.ping)*P2M;
-  const pm=prem!=null?prem:num(u.premium);
+  const pm=prem!=null?prem:0;
   return num(pr.stdUnit)*(1+pm/100)*num(pr.locRate)*m2*(1-num(pr.depr));
 }
 // 非自住住家用依全國持有戶數累進（北市房屋稅徵收自治條例§4）
@@ -520,8 +530,10 @@ function calcCase(c){
     // ① 契稅（交換；找補差額照買賣）
     const LX=luxes[o.id]; let hv=0; const dDet=[]; const uv=[];
     (o.units||[]).forEach((u,i)=>{ const pm=LX[i].prem; const v=unitValue(u,c,P,pm); uv.push(v); hv+=v;
-      if(LX[i].auto&&u.kind!=='car'&&LX[i].total>=P.luxThreshold)W.push(`🏷 第 ${i+1} 戶認定房地總價 ${fmtI(LX[i].total)} 元（含 ${LX[i].cars} 個車位）≥ ${fmtI(P.luxThreshold)}，屬高級住宅，標準單價加價 ${pm}%`);
-      dDet.push(`${u.kind==='car'?'車位':'房屋'} ${fmt2(u.ping)} 坪：評定現值 ${fmtI(c.prices.stdUnit)}${pm?` × (1 + 高級住宅加價 ${pm}%${LX[i].auto?'，自動判斷':'，手動'})`:''} × ${c.prices.locRate} × ${fmt2(num(u.ping)*P2M)} ㎡${num(c.prices.depr)?` × (1 − ${c.prices.depr})`:''} = ${fmtI(v)}`); });
+      if(u.kind!=='car'){ const X=LX[i];
+        if(X.on)W.push(`🏷 第 ${i+1} 戶已勾選高級住宅，標準單價加價 ${pm}%`);
+        else if(X.over)W.push(`🏷 第 ${i+1} 戶房地總價 ${fmtI(X.total)} 元（含 ${X.cars} 個車位）達高級住宅門檻 ${fmtI(P.luxThreshold)}；若確定以一戶單獨分回，請在分回單元勾選「高級住宅」`); }
+      dDet.push(`${u.kind==='car'?'車位':'房屋'} ${fmt2(u.ping)} 坪：評定現值 ${fmtI(c.prices.stdUnit)}${pm?` × (1 + 高級住宅加價 ${pm}%)`:''} × ${c.prices.locRate} × ${fmt2(num(u.ping)*P2M)} ㎡${num(c.prices.depr)?` × (1 − ${c.prices.depr})`:''} = ${fmtI(v)}`); });
     const price=(o.units||[]).reduce((s,u)=>s+unitPriceYuan(u,c),0);
     const tuPay=num(o.topUpPay), tuRcv=num(o.topUpReceive);
     // 交換契稅：房屋核定契價與換出土地公告現值等值部分 2%；契價超過土地公告現值的差額按買賣 6%（各地稅務局說明，契稅條例§6）
@@ -742,7 +754,8 @@ const wText=w=>String(w).replace(/^⚠\s*/,'');
 const wHTML=ws=>(ws||[]).map(w=>wInfo(w)?`<div class="winfo">${esc(w)}</div>`:`<div class="warn">⚠ ${esc(wText(w))}</div>`).join('');
 
 // ② 所有權人
-function addOwner(){ C.owners.push({id:nid(),name:'',idMasked:'',address:'',households:'',lvtSelf:'none',landSelfUse:false,skip:false,retainOverride:'',scrivener:'',lands:[],units:[{kind:'house',ping:'',priceWan:'',use:'home',self:'no'}]}); renderOwners(); recalc(); }
+function addOwner(){ const id=nid(); P2_Q=''; P2_SEL=id; if($('p2Q'))$('p2Q').value=''; if($('p2Msg'))$('p2Msg').textContent='';
+  C.owners.push({id,name:'',idMasked:'',address:'',households:'',lvtSelf:'none',landSelfUse:false,skip:false,retainOverride:'',scrivener:'',lands:[],units:[{kind:'house',ping:'',priceWan:'',use:'home',self:'no'}]}); renderOwners(); recalc(); }
 function delOwner(i){ if(!confirm('刪除這位所有權人？'))return; C.owners.splice(i,1); renderOwners(); recalc(); }
 function ovrSel(path,val,def,opts){ // 有預設值的下拉：不同於預設時標黃＋↺
   const diff=String(val)!==String(def);
@@ -753,9 +766,23 @@ function ovrChk(path,val,def,label){ const diff=!!val!==!!def;
 }
 function setO(path,v){ setK(C,path,v); renderOwners(); recalc(); }
 function setOv(path,v){ setK(C,path,v); recalc(); } // 不重畫（文字欄）
+// ② 顯示篩選：下拉選一位（P2_SEL＝id）或搜尋（P2_Q）；兩者皆空＝全部
+let P2_Q='', P2_SEL='';
+function p2Items(){ const q=zhNum(P2_Q); return pickItems().filter(x=>!q||zhNum(x.k).includes(q)); }
+function p2Visible(){ if(P2_SEL&&C.owners.some(o=>o.id===P2_SEL))return ownerOrder().filter(i=>C.owners[i].id===P2_SEL);
+  if(!P2_Q)return ownerOrder(); const ids=new Set(p2Items().map(x=>x.id)); return ownerOrder().filter(i=>ids.has(C.owners[i].id)); }
+function renderP2Pick(){ const s=$('p2Pick'); if(!s)return; const items=p2Items(), n=new Set(items.map(x=>x.id)).size;
+  s.innerHTML=`<option value="">${P2_Q?`全部符合（${n} 位）`:`全部（${C.owners.length} 位）`}</option>`+items.map(x=>`<option value="${esc(x.v)}">${esc(x.t)}</option>`).join('');
+  const cur=items.find(x=>x.id===P2_SEL); s.value=cur?cur.v:''; if(!cur)P2_SEL=''; }
+function p2Show(){ P2_SEL=String($('p2Pick').value||'').split('|')[0]; renderOwners(); window.scrollTo({top:0}); }
+function p2Search(){ P2_Q=$('p2Q').value.trim(); P2_SEL=''; const items=p2Items(), n=new Set(items.map(x=>x.id)).size;
+  if(n===1)P2_SEL=items[0].id;
+  $('p2Msg').textContent=!P2_Q?'':!n?`找不到「${P2_Q}」`:n===1?'找到 1 位':`找到 ${n} 位`; renderOwners(); }
+function p2Clear(){ P2_Q=''; P2_SEL=''; $('p2Q').value=''; $('p2Msg').textContent=''; renderOwners(); }
 function renderOwners(){
   const lotOpts=C.parcels.map(p=>p.lot);
-  $('ownerList').innerHTML=ownerOrder().map(i=>{ const o=C.owners[i];
+  renderP2Pick();
+  $('ownerList').innerHTML=p2Visible().map(i=>{ const o=C.owners[i];
     const P=`owners.${i}`;
     const R=RES&&RES.owners.find(x=>x.id===o.id);
     const L=R&&R.land, LXo=R&&R.lux;
@@ -798,21 +825,25 @@ function renderOwners(){
     </table></div>
     <button class="sm" onclick="addLand(${i})">＋ 取得紀錄</button>
     <h3>分回單元（房屋、車位各一筆）</h3>
-    <div class="scroll"><table><tr><th>類型</th><th>坪數</th><th>總價（萬，空白＝單價推算）</th><th>用途</th><th>自住</th><th>高級住宅加價（%，空白＝自動）</th><th class="n">評定現值</th><th></th></tr>
+    <div class="scroll"><table><tr><th>類型</th><th>坪數</th><th>總價（萬，空白＝單價推算）</th><th>用途</th><th>自住</th><th>高級住宅</th><th class="n">評定現值</th><th></th></tr>
     ${(o.units||[]).map((u,j)=>{const Q=`${P}.units.${j}`;return `<tr>
       <td><select onchange="setO('${Q}.kind',this.value)"><option value="house"${u.kind!=='car'?' selected':''}>房屋</option><option value="car"${u.kind==='car'?' selected':''}>車位</option></select></td>
       <td><input type="number" step="0.01" value="${esc(u.ping)}" onchange="setO('${Q}.ping',this.value)">${u.kind==='car'&&u.cars?`<span class="hint">約 ${fmt2(u.cars)} 位</span>`:''}</td>
       <td><input type="number" value="${esc(u.priceWan)}" onchange="setOv('${Q}.priceWan',this.value)"></td>
       <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.use',u.use||'home','home',[['home','住家用'],['biz','營業用']])}</td>
       <td>${u.kind==='car'?'<span class="hint">隨主建物</span>':ovrSel(Q+'.self',u.self||'no','no',[['no','非自住'],['self','自住'],['single','全國單一自住']])}</td>
-      <td>${u.kind==='car'?'<span class="hint">—</span>':`<input type="number" class="${numOrNull(u.premium)!==null?'ovr':''}" value="${esc(u.premium)}" placeholder="自動 ${LXo?LXo[j].prem:0}" title="空白＝依北市高級住宅門檻自動判斷" onchange="setO('${Q}.premium',this.value)">${LXo&&LXo[j].auto&&LXo[j].total?`<span class="hint">認定總價 ${fmtI(LXo[j].total/1e4)} 萬</span>`:''}`}</td>
+      <td>${u.kind==='car'?'<span class="hint">—</span>':(()=>{ const X=LXo&&LXo[j], P5=paramsOf(C), on=isLux(u);
+        if(X&&!X.rc&&u.use!=='biz')return '<span class="hint">非 RC，不適用</span>';
+        if(u.use==='biz')return '<span class="hint">營業用不適用</span>';
+        return `<label class="chk ${on?'ovr':''}" style="padding:2px 4px;border-radius:4px;white-space:nowrap"><input type="checkbox"${on?' checked':''} onchange="setO('${Q}.lux',this.checked)">認定（加價 ${P5.luxPremium}%）</label>`
+          +(X&&X.total?`<span class="hint">房地總價 ${fmtI(X.total/1e4)} 萬${X.over&&!on?'，已達 '+fmtI(P5.luxThreshold/1e4)+' 萬門檻':''}</span>`:''); })()}</td>
       <td class="n">${fmtI(unitValue(u,C,paramsOf(C),LXo?LXo[j].prem:null))}</td>
       <td><button class="sm del" onclick="delRow('${P}.units',${j})">刪除</button></td></tr>`;}).join('')}
     </table></div>
     <button class="sm" onclick="addUnit(${i},'house')">＋ 房屋</button> <button class="sm" onclick="addUnit(${i},'car')">＋ 車位</button>
     ${R?wHTML(R.warnings):''}
     ${R&&R.tot?`<div style="margin-top:8px"><span class="pill">合建＋持有 稅費（減徵後）${fmtI(R.tot.all.r)} 元</span></div>`:''}
-  </div>`;}).join('') || '<p class="hint">還沒有所有權人，按「＋ 新增所有權人」。</p>';
+  </div>`;}).join('') || `<p class="hint">${C.owners.length?'沒有符合的所有權人，按「清除」顯示全部。':'還沒有所有權人，按「＋ 新增所有權人」。'}</p>`;
 }
 function addLand(i){ const o=C.owners[i]; (o.lands=o.lands||[]).push({lot:(C.parcels[0]||{}).lot||'',num:'',den:'',cause:'買賣',prevYM:'',prevValue:'',holdStart:'',declaredLP:'',improve:''}); renderOwners(); }
 function addUnit(i,kind){ const o=C.owners[i]; (o.units=o.units||[]).push({kind,ping:'',priceWan:'',use:'home',self:'no'}); renderOwners(); recalc(); }
@@ -1102,6 +1133,7 @@ function loadData(d){
   C.owners.forEach(o=>{ if(!o.id)o.id=nid(); });
   FROZEN=(d.paramsUsed&&d.paramsUsed.schema==='tax-params-1'&&d.paramsUsed.version!==LIB.version)?d.paramsUsed:null;
   delete C.paramsUsed;
+  P2_Q=''; P2_SEL=''; if($('p2Q'))$('p2Q').value=''; if($('p2Msg'))$('p2Msg').textContent='';
   bindCase(); RES=null; recalc(); renderOwners(); recalc();
   if(FROZEN)flashStatus(`本案沿用存檔時的參數 v${FROZEN.version}（最新 v${LIB.version}），可在 ⑤ 改用最新`);
 }
@@ -1389,7 +1421,7 @@ function buildQuick(d,fname){
   const updU=RS?oldO.filter(o=>resOf(o.name)):[];
   if(updU.length){ const empty=updU.every(o=>{const x=C.owners.find(y=>y.name===o.name); return !(x.units||[]).some(u=>num(u.ping)>0);});
     add('ownersUnits',`既有所有權人 ${updU.length} 位：以速算結果取代分回單元`,'',updU.map(o=>esc(o.name)+fmtRes(resOf(o.name))).join('<br>'),empty,
-      ()=>updU.forEach(o=>{const x=C.owners.find(y=>y.name===o.name); const keep=(x.units||[])[0]||{}; x.units=unitsOf(resOf(o.name)).map((u,k)=>k===0?Object.assign(u,{use:keep.use||'home',self:keep.self||'no',premium:keep.premium||''}):u);}),
+      ()=>updU.forEach(o=>{const x=C.owners.find(y=>y.name===o.name); const keep=(x.units||[])[0]||{}; x.units=unitsOf(resOf(o.name)).map((u,k)=>k===0?Object.assign(u,{use:keep.use||'home',self:keep.self||'no',premium:keep.premium||'',lux:keep.lux}):u);}),
       '會保留原本第一戶的用途、自住、加價率設定'); }
   if(RS) rows.push({id:'carNote',label:'車位面積',cur:'',val:`以速算每車位 ${parkPing} 坪估算評定現值（可在 ② 修改）`,def:false,apply:null});
   if((d.owners||[]).some(o=>o&&o.name==='公有土地')) rows.push({id:'pubNote',label:'公有土地',cur:'',val:'速算有「公有土地」地主，未匯入（第一期不試算公有）',def:false,apply:null});

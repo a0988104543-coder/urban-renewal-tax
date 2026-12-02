@@ -158,7 +158,6 @@ small.ref{color:#888}
       <label class="f">地段調整率<input type="number" id="c-locRate" data-k="prices.locRate" step="0.01"></label>
       <label class="f">折舊率<input type="number" id="c-depr" data-k="prices.depr" step="0.001"><span class="h">新屋為 0</span></label>
       <label class="f">選屋單價（萬／坪）<input type="number" id="c-unitPrice" data-k="prices.unitPrice" step="0.1"><span class="h">分回單元未填總價時使用</span></label>
-      <label class="f">車位單價（萬／位）<input type="number" id="c-carPrice" data-k="prices.carPrice" step="1"></label>
       <label class="f">互易營業稅由誰負擔
         <select id="c-vatPayer" data-k="prices.vatPayer"><option value="owner">地主負擔</option><option value="builder">建商負擔</option></select></label>
       <label class="f">互易營業稅 房屋占比（%）<input type="number" id="c-hlRatio" data-k="prices.hlRatioManual" step="0.1" placeholder="空白＝各戶依§21 計算"><span class="hint calc" id="hlHint"></span><span class="h">合約或發票有分別載明房地價格時才填，全案套用</span></label>
@@ -169,10 +168,20 @@ small.ref{color:#888}
     </div>
   </div>
 
+  <div class="card"><h2>車位（全案預設）</h2>
+    <div class="grid">
+      <label class="f">每位地主分回車位（位）<input type="number" id="c-carCount" data-k="prices.carCount" min="0" step="1"><span class="h">0＝不分回；個別不同在 ② 改</span></label>
+      <label class="f">車位價格（萬／位）<input type="number" id="c-carPrice" data-k="prices.carPrice" step="1"></label>
+      <label class="f">車位登記面積（坪／位）<input type="number" id="c-carPing" data-k="prices.carPing" step="0.01"><span class="h">算評定現值用</span></label>
+      <label class="f">位置<label class="chk"><input type="checkbox" id="c-carBasement" data-k="prices.carBasement">在地下層（標準單價 × 80%）</label><span class="h">北市評定作業要點第九點；地上層數 ≤ 地下層數者不適用</span></label>
+    </div>
+    <p class="hint">車位沒有土地持分：不影響保留土地。互易營業稅按車位價格全額計算（價格 ÷ 1.05 × 5%），不併入房屋占比；契稅、房屋稅、印花稅、登記規費用車位評定現值。</p>
+  </div>
+
   <div class="card"><h2>地號</h2>
     <div class="scroll"><table id="parcelTbl"></table></div>
     <button class="sm" onclick="addParcel()">＋ 新增地號</button>
-    <p class="hint">公告現值用於土增稅、印花稅與房地比；申報地價（地價稅）在 ② 每筆取得紀錄填寫，未填時以公告地價 80% 計。</p>
+    <p class="hint">公告現值用於土增稅、印花稅與房地比；申報地價（地價稅、登記規費）一律以公告地價 80% 計。</p>
   </div>
 </section>
 
@@ -300,16 +309,16 @@ const PARAM_DEFS = {
   lvtSelf:      {label:'土增稅 自用住宅稅率', value:0.10, unit:'比率', verified:true},
   deedExchange: {label:'契稅 交換稅率', value:0.02, unit:'比率', verified:true},
   vatRate:      {label:'營業稅率（互易）', value:0.05, unit:'比率', verified:true},
-  stampRate:    {label:'印花稅（不動產移轉契據）', value:0.001, unit:'比率', verified:false, note:'契價認定方式待確認'},
-  regFeeRate:   {label:'登記規費', value:0.001, unit:'比率', verified:false, note:'計算基礎待確認'},
-  houseSingle:  {label:'房屋稅 全國單一自住', value:0.01, unit:'比率', verified:false},
+  stampRate:    {label:'印花稅（不動產移轉契據）', value:0.001, unit:'比率', verified:false, note:'稅率 1‰（印花稅法）已確定；公契金額通常填公告現值＋評定現值，尚無正式函釋'},
+  regFeeRate:   {label:'登記規費', value:0.001, unit:'比率', verified:false, note:'待確認：地主應負擔的可能是新建物第一次登記（按使用執照工程造價計），費率與基礎與目前算法不同'},
+  houseSingle:  {label:'房屋稅 全國單一自住', value:0.01, unit:'比率', verified:true, source:'https://www.etax.nat.gov.tw/etwmain/announcement/news/PEn7llD', note:'房屋稅條例§5（113 年修正）：本人、配偶、未成年子女全國僅 1 戶自住，且現值在一定金額以下'},
   houseSingleCap:{label:'房屋稅 全國單一自住 房屋現值上限（元）', value:2674200, unit:'元', verified:true, source:'https://money.udn.com/money/amp/story/5621/9128312', note:'北市 115 年期；超過者按自住 1.2%'},
-  houseSelf:    {label:'房屋稅 其他自住', value:0.012, unit:'比率', verified:false, note:'本人、配偶、未成年子女全國合計 3 戶以內（自住認定標準§2）'},
+  houseSelf:    {label:'房屋稅 其他自住', value:0.012, unit:'比率', verified:true, source:'https://law.moj.gov.tw/LawClass/LawAll.aspx?pcode=G0340135', note:'本人、配偶、未成年子女全國合計 3 戶以內（自住認定標準§2）'},
   houseNonSelf: {label:'房屋稅 非自住住家（全國持有 2 戶以內）', value:0.032, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
   houseNonSelf3:{label:'房屋稅 非自住住家（3～4 戶）', value:0.038, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
   houseNonSelf5:{label:'房屋稅 非自住住家（5～6 戶）', value:0.042, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
   houseNonSelf7:{label:'房屋稅 非自住住家（7 戶以上）', value:0.048, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL006143'},
-  houseBiz:     {label:'房屋稅 營業用', value:0.03, unit:'比率', verified:false},
+  houseBiz:     {label:'房屋稅 營業用', value:0.03, unit:'比率', verified:true, source:'https://www-ws.gov.taipei/001/Upload/336/relfile/16016/121049/2e67fff5-40e1-45d9-bbcf-0cacdfb92282.pdf', note:'房屋稅條例§5 法定 3%～5%，北市 3%'},
   luxThreshold: {label:'高級住宅認定 房地總價門檻（元）', value:80000000, unit:'元', verified:true, source:'https://tpctax.gov.taipei/News_Content.aspx?n=579D07D478597713&sms=87415A8B9CE81B16&s=83D95D44A1E7C0A7', note:'北市：RC 以上、住宅、按戶認定；車位依登記面積計入 2～4 位'},
   luxPremium:   {label:'高級住宅 標準單價加價（%）', value:120, unit:'%', verified:true, source:'https://tpctax.gov.taipei/News_Content.aspx?n=BB8B93F0A49EAB80&sms=87415A8B9CE81B16&s=D30CC07B9FDE1BF4', note:'90/7/1 以後完成、適用新標準單價者'},
   deedBuy:      {label:'契稅 買賣稅率（找補差額）', value:0.06, unit:'比率', verified:true, note:'契稅條例§6：交換有給付差額價款者，差額依買賣稅率'},
@@ -328,7 +337,8 @@ const PARAM_DEFS = {
   reliefRate:   {label:'都更協議合建 土增／契稅減徵比例', value:0.40, unit:'比率', verified:true, note:'都更條例 §67 第 1 項第 8 款'},
   halfYears:    {label:'完工後地價稅、房屋稅減半年數', value:2, unit:'年', verified:true},
   houseExtMax:  {label:'房屋稅減半延長上限', value:10, unit:'年', verified:true},
-  declaredRatio:{label:'未申報地價者：申報地價／公告地價', value:0.8, unit:'比率', verified:true}
+  declaredRatio:{label:'未申報地價者：申報地價／公告地價', value:0.8, unit:'比率', verified:true},
+  basementRate: {label:'地下層 標準單價比例（車位）', value:0.8, unit:'比率', verified:true, source:'https://laws.gov.taipei/Law/LawSearch/LawArticleContent/FL034682', note:'臺北市房屋標準價格及房屋現值評定作業要點第九點；地上層數 ≤ 地下層數者改用地下建築物單價'}
 };
 // ── 參數庫：本案覆蓋 > 使用中的參數庫（雲端最新，或舊案存檔時的版本）> 內建值 ──
 // 下次檢查日：已確認者一年一查；待查證者立即提醒；CPI 每月
@@ -419,7 +429,7 @@ function unitPriceYuan(u,c){
 // 回傳每個單元的 {prem 加價%, on 是否勾選, rc, over 是否達門檻, total 認定總價, cars 計入位數}
 const isLux=u=>u.lux!=null&&u.lux!==''?u.lux===true||u.lux==='true':num(u.premium)>0; // 舊檔：有填加價% 視為勾選
 function luxInfo(o,c,P){
-  const units=o.units||[], out=units.map(()=>({prem:0,on:false,rc:false,over:false,total:0,cars:0}));
+  const units=effUnits(o,c), out=units.map(()=>({prem:0,on:false,rc:false,over:false,total:0,cars:0}));
   const rc=(c.prices&&c.prices.struct||'RC')==='RC';
   // 車位池：每位價格
   const pool=[]; units.forEach(u=>{ if(u.kind==='car'){ const n=Math.max(1,Math.round(num(u.cars)||1)); const each=unitPriceYuan(u,c)/n; for(let i=0;i<n;i++)pool.push(each); } });
@@ -433,12 +443,25 @@ function luxInfo(o,c,P){
   });
   return out;
 }
-function unitValue(u,c,P,prem){ // 房屋評定現值；prem＝加價%
+function unitValue(u,c,P,prem){ // 房屋評定現值；prem＝加價%；地下層車位 × basementRate
   const pr=c.prices||{};
   const m2=num(u.ping)*P2M;
   const pm=prem!=null?prem:0;
-  return num(pr.stdUnit)*(1+pm/100)*num(pr.locRate)*m2*(1-num(pr.depr));
+  const bf=u.kind==='car'&&pr.carBasement!==false?P.basementRate:1;
+  return num(pr.stdUnit)*(1+pm/100)*bf*num(pr.locRate)*m2*(1-num(pr.depr));
 }
+// ① 全案車位預設：每位地主 carCount 位（② 可覆蓋位數／價格／面積）。
+// ② 分回單元已手動加車位者，照舊用手動那幾筆，不再套預設（避免重複）。
+function autoCar(o,c){
+  const pr=c.prices||{};
+  if((o.units||[]).some(u=>u.kind==='car'))return null;
+  const n=numOrNull(o.carCount)!==null?num(o.carCount):num(pr.carCount);
+  if(!(n>0))return null;
+  const each=numOrNull(o.carPriceWan)!==null?num(o.carPriceWan):num(pr.carPrice);
+  const ping=numOrNull(o.carPing)!==null?num(o.carPing):num(pr.carPing);
+  return {kind:'car',auto:true,cars:n,ping:ping*n,priceWan:each*n,use:'home',self:'no'};
+}
+function effUnits(o,c){ const a=autoCar(o,c); return a?[...(o.units||[]),a]:(o.units||[]); }
 // 非自住住家用依全國持有戶數累進（北市房屋稅徵收自治條例§4）
 // 自住只問「是／否」，稅率由全國持有戶數（本人＋配偶＋未成年子女）與房屋現值判斷：
 //   自住且全國 1 戶、現值 ≤ 上限 → 全國單一自住；自住且 3 戶以內 → 自住；自住但超過 3 戶 → 不符自住，按非自住累進
@@ -489,7 +512,7 @@ function calcCase(c){
   let sumHV=0,sumLV=0;
   const lands={}, luxes={};
   for(const o of c.owners||[]){ if(o.skip)continue; const L=ownerLand(o,c,P); lands[o.id]=L; const LX=luxInfo(o,c,P); luxes[o.id]=LX;
-    (o.units||[]).forEach((u,i)=>{ sumHV+=unitValue(u,c,P,LX[i].prem); });
+    effUnits(o,c).forEach((u,i)=>{ sumHV+=unitValue(u,c,P,LX[i].prem); });
     for(const x of L.trs) sumLV+=x.area*L.r*num(x.p.ann);
   }
   const hlManual = numOrNull(c.prices&&c.prices.hlRatioManual);   // 全案手動房屋占比（%，合約／發票有分別載明時）
@@ -533,12 +556,14 @@ function calcCase(c){
     add('build','lvt','土地增值稅',lvtG,lvtR,lvtDet.join('\n'));
     // ① 契稅（交換；找補差額照買賣）
     const LX=luxes[o.id]; let hv=0; const dDet=[]; const uv=[];
-    (o.units||[]).forEach((u,i)=>{ const pm=LX[i].prem; const v=unitValue(u,c,P,pm); uv.push(v); hv+=v;
+    const EU=effUnits(o,c); let hvCar=0;
+    EU.forEach((u,i)=>{ const pm=LX[i].prem; const v=unitValue(u,c,P,pm); uv.push(v); hv+=v; if(u.kind==='car')hvCar+=v;
       if(u.kind!=='car'){ const X=LX[i];
         if(X.on)W.push(`🏷 第 ${i+1} 戶已勾選高級住宅，標準單價加價 ${pm}%`);
         else if(X.over)W.push(`🏷 第 ${i+1} 戶房地總價 ${fmtI(X.total)} 元（含 ${X.cars} 個車位）達高級住宅門檻 ${fmtI(P.luxThreshold)}；若確定以一戶單獨分回，請在分回單元勾選「高級住宅」`); }
-      dDet.push(`${u.kind==='car'?'車位':'房屋'} ${fmt2(u.ping)} 坪：評定現值 ${fmtI(c.prices.stdUnit)}${pm?` × (1 + 高級住宅加價 ${pm}%)`:''} × ${c.prices.locRate} × ${fmt2(num(u.ping)*P2M)} ㎡${num(c.prices.depr)?` × (1 − ${c.prices.depr})`:''} = ${fmtI(v)}`); });
-    const price=(o.units||[]).reduce((s,u)=>s+unitPriceYuan(u,c),0);
+      dDet.push(`${u.kind==='car'?`車位 ${num(u.cars)||1} 位`:'房屋'} ${fmt2(u.ping)} 坪：評定現值 ${fmtI(c.prices.stdUnit)}${pm?` × (1 + 高級住宅加價 ${pm}%)`:''}${u.kind==='car'&&c.prices.carBasement!==false?` × 地下層 ${P.basementRate}`:''} × ${c.prices.locRate} × ${fmt2(num(u.ping)*P2M)} ㎡${num(c.prices.depr)?` × (1 − ${c.prices.depr})`:''} = ${fmtI(v)}`); });
+    const price=EU.reduce((s,u)=>s+unitPriceYuan(u,c),0);
+    const priceCar=EU.filter(u=>u.kind==='car').reduce((s,u)=>s+unitPriceYuan(u,c),0), priceHouse=price-priceCar, hvHouse=hv-hvCar;
     const tuPay=num(o.topUpPay), tuRcv=num(o.topUpReceive);
     // 交換契稅：房屋核定契價與換出土地公告現值等值部分 2%；契價超過土地公告現值的差額按買賣 6%（各地稅務局說明，契稅條例§6）
     const landOutV=L.trs.reduce((s,x)=>s+x.area*(1-L.r)*num(x.p.ann),0);
@@ -551,14 +576,16 @@ function calcCase(c){
     if(c.prices.vatPayer==='owner'){
       // 營業稅法施行細則§21：房地合併銷售未分別載明時，定著物售價＝總價×房屋評定現值×1.05÷(土地公告現值＋房屋評定現值×1.05)，銷售額＝售價÷1.05
       const landEndV=L.trs.reduce((a,x)=>a+x.area*L.r*num(x.p.ann),0)*annEndF;
-      const r21=(hv*1.05+landEndV)>0?hv*1.05/(hv*1.05+landEndV):0; hlList.push(r21);
+      // 車位沒有土地持分：車位價格全額為定著物，單獨計算；§21 只用房屋（不含車位）
+      const r21=(hvHouse*1.05+landEndV)>0?hvHouse*1.05/(hvHouse*1.05+landEndV):0; if(hvHouse>0)hlList.push(r21);
       const ovO=numOrNull(o.hlOverride), useR=ovO!==null?ovO/100:hlManual!==null?hlManual/100:r21;
       const src=ovO!==null?'個人手動':hlManual!==null?'全案手動（合約／發票約定）':'施行細則§21 計算';
-      const v=price*useR/1.05*P.vatRate;
-      add('build','vat','互易營業稅',v,v,`房屋占比 ${pct(useR)}（${src}）${ovO===null&&hlManual===null?`
+      const vH=priceHouse*useR/1.05*P.vatRate, vC=priceCar/1.05*P.vatRate, v=vH+vC;
+      add('build','vat','互易營業稅',v,v,`房屋：房屋占比 ${pct(useR)}（${src}）${ovO===null&&hlManual===null?`
   = 房屋評定現值 × 1.05 ÷（交屋年分回土地公告現值 ＋ 房屋評定現值 × 1.05）`:''}
-  營業稅 = 分回總價 ${fmtI(price)} × ${pct(useR)} ÷ 1.05 × ${pct(P.vatRate)} = ${fmtI(v)}`);
-      R_hl.set(o.id,{r21,useR,src,hv,landEndV});
+  房屋營業稅 = 分回房屋總價 ${fmtI(priceHouse)} × ${pct(useR)} ÷ 1.05 × ${pct(P.vatRate)} = ${fmtI(vH)}${priceCar?`
+  車位：沒有土地持分，價格全額為建物 → ${fmtI(priceCar)} ÷ 1.05 × ${pct(P.vatRate)} = ${fmtI(vC)}`:''}`);
+      R_hl.set(o.id,{r21,useR,src,hv:hvHouse,landEndV});
     } else add('build','vat','互易營業稅',0,0,'由建商負擔');
     // ① 印花稅、登記規費、代書
     const tAreaAll=L.trs.reduce((s,x)=>s+x.area*(1-L.r),0);
@@ -610,8 +637,8 @@ function calcCase(c){
     let hAnn=0; const hDet=[], hr=[];
     if(numOrNull(o.households)===null&&houses.length)hDet.push(`全國持有戶數未填，以分回房屋 ${hCount} 戶計`);
     let firstR=null;
-    (o.units||[]).forEach((u,i)=>{ if(u.kind!=='car'){ hr[i]=houseRate(u,P,hCount,uv[i]); if(!firstR)firstR=hr[i]; } });
-    (o.units||[]).forEach((u,i)=>{ if(u.kind==='car')hr[i]=firstR||houseRate({use:'home',self:'no'},P,hCount,0);
+    EU.forEach((u,i)=>{ if(u.kind!=='car'){ hr[i]=houseRate(u,P,hCount,uv[i]); if(!firstR)firstR=hr[i]; } });
+    EU.forEach((u,i)=>{ if(u.kind==='car')hr[i]=firstR||houseRate({use:'home',self:'no'},P,hCount,0);
       const R=hr[i], v=uv[i]; hAnn+=v*R.r; hDet.push(`${u.kind==='car'?'車位（隨主建物）':'房屋'} 現值 ${fmtI(v)} × ${R.t} ${pct(R.r)} = ${fmtI(v*R.r)}`);
       if(R.bad&&u.kind!=='car')W.push(`第 ${i+1} 戶勾自住，但全國持有 ${hCount} 戶超過 3 戶，不符自住條件，按非自住稅率計算`); });
     let hG=0,hR=0; const halfH=RI.halfOk?Math.max(P.halfYears,RI.houseExtYears):0;
@@ -681,7 +708,7 @@ function calcCase(c){
     tot.all={g:tot.build.g+tot.hold.g,r:tot.build.r+tot.hold.r};
     const landEnd=L.trs.reduce((a,x)=>a+x.area*L.r*num(x.p.ann),0)*annEndF;   // 交屋年保留土地公告現值（② 內部顯示用）
     const retA=L.ownArea*L.r, annAvg=retA>0?landEnd/retA:0;
-    owners.push({id:o.id,name:o.name,land:L,hv,price,items,tot,warnings:W,lux:LX,hr,hCount,landEnd,retA,annAvg});
+    owners.push({id:o.id,name:o.name,land:L,hv,price,items,tot,warnings:W,lux:LX,hr,hCount,landEnd,retA,annAvg,hvCar,priceCar,autoCar:autoCar(o,c)});
   }
   const sum={build:{g:0,r:0},hold:{g:0,r:0},all:{g:0,r:0},sale:{g:0,r:0}};
   for(const x of owners){ if(!x.tot)continue; for(const k of ['build','hold','all','sale']){ sum[k].g+=x.tot[k].g; sum[k].r+=x.tot[k].r; } }
@@ -701,7 +728,7 @@ function newCase(){ return {
   reliefs:{localConsent:true,inPeriod:true,planFiled:true,landUsableDuringBuild:false,houseExtend:true},
   dates:{calcDate:today(),transferDate:'',buildStart:'',buildEnd:'',postYears:2,reliefDeadline:''},
   allocation:{siteArea:'',totalSalePing:'',ownerRatio:''},
-  prices:{stdUnit:'',locRate:'',depr:0,unitPrice:'',carPrice:'',vatPayer:'owner',hlRatioManual:'',scrivener:35000,struct:'RC',saleGrowth:0,annGrowth:0},
+  prices:{stdUnit:'',locRate:'',depr:0,unitPrice:'',carPrice:'',vatPayer:'owner',hlRatioManual:'',scrivener:35000,carCount:0,carPing:'',carBasement:true,struct:'RC',saleGrowth:0,annGrowth:0},
   parcels:[], owners:[], paramOverrides:{}, snapshots:[]
 };}
 let C=newCase(), RES=null, seq=1;
@@ -852,9 +879,17 @@ function renderOwners(){
       <td class="n">${fmtI(unitValue(u,C,paramsOf(C),LXo?LXo[j].prem:null))}</td>
       <td><button class="sm del" onclick="delRow('${P}.units',${j})">刪除</button></td></tr>`;}).join('')}
     </table></div>
-    <button class="sm" onclick="addUnit(${i},'house')">＋ 房屋</button> <button class="sm" onclick="addUnit(${i},'car')">＋ 車位</button>
+    <button class="sm" onclick="addUnit(${i},'house')">＋ 房屋</button> <button class="sm" onclick="addUnit(${i},'car')">＋ 車位（手動）</button>
+    ${(()=>{ const pr=C.prices, man=(o.units||[]).some(u=>u.kind==='car');
+      if(man)return `<div class="hint" style="margin-top:6px">車位：已在上表手動加入，不套用 ① 的全案車位預設。</div>`;
+      const ov=k=>numOrNull(o[k])!==null?'ovr':'', A=R&&R.autoCar;
+      return `<div style="margin-top:6px">車位：
+        <input type="number" min="0" step="1" style="width:60px" class="${ov('carCount')}" value="${esc(o.carCount??'')}" placeholder="${esc(pr.carCount||0)}" onchange="setO('${P}.carCount',this.value)"> 位 ×
+        <input type="number" step="1" style="width:80px" class="${ov('carPriceWan')}" value="${esc(o.carPriceWan??'')}" placeholder="${esc(pr.carPrice||'')}" onchange="setO('${P}.carPriceWan',this.value)"> 萬／位，
+        <input type="number" step="0.01" style="width:70px" class="${ov('carPing')}" value="${esc(o.carPing??'')}" placeholder="${esc(pr.carPing||'')}" onchange="setO('${P}.carPing',this.value)"> 坪／位
+        <span class="hint">空白＝照 ①${A&&R?`；評定現值 ${fmtI(R.hvCar)} 元`:''}</span></div>`; })()}
     ${R&&R.tot?(()=>{ const w=x=>(x/1e4).toFixed(1);
-      return `<div class="hint calc" style="margin-top:6px">分回房屋評定現值 ${w(R.hv)} 萬｜分回後土地公告現值 ${w(R.landEnd)} 萬（${fmt2(R.retA)} ㎡ × ${w(R.annAvg)} 萬，交屋年）｜合計 ${w(R.hv+R.landEnd)} 萬　<span class="wi">（保留比例 ${pct(R.land.r)}，${esc(R.land.rSrc)}；僅本頁顯示）</span></div>`; })():''}
+      return `<div class="hint calc" style="margin-top:6px">分回房屋評定現值 ${w(R.hv-R.hvCar)} 萬${R.hvCar?`＋車位 ${w(R.hvCar)} 萬`:''}｜分回後土地公告現值 ${w(R.landEnd)} 萬（${fmt2(R.retA)} ㎡ × ${w(R.annAvg)} 萬，交屋年）｜合計 ${w(R.hv+R.landEnd)} 萬　<span class="wi">（保留比例 ${pct(R.land.r)}，${esc(R.land.rSrc)}；僅本頁顯示）</span></div>`; })():''}
     ${R?wHTML(R.warnings):''}
     ${R&&R.tot?`<div style="margin-top:8px"><span class="pill">合建＋持有 稅費（減徵後）${fmtI(R.tot.all.r)} 元</span></div>`:''}
   </div>`;}).join('') || `<p class="hint">${C.owners.length?'沒有符合的所有權人，按「清除」顯示全部。':'還沒有所有權人，按「＋ 新增所有權人」。'}</p>`;
@@ -990,10 +1025,16 @@ function libDue(L){ L=L||LIB; const t=todayStr(), out=[];
   if(!L.cpi.nextCheck||L.cpi.nextCheck<=t)out.push({key:'cpi',label:'消費者物價指數（稅務專用）',nextCheck:L.cpi.nextCheck||'—',verified:true});
   return out; }
 function renderDueBadge(){ const n=libDue().length, b=$('dueBadge'); if(!b)return; b.style.display=n?'':'none'; b.textContent=`⚠ ${n} 項參數待更新`; }
+// 雲端參數庫補上程式新增的參數；程式內已查證、且數值與雲端相同者，標為已確認（下次寫入雲端時一起存上去）
+function mergeBuiltin(L){ const B=builtinLib().params; L.params=L.params||{};
+  for(const k in B){ const p=L.params[k];
+    if(!p)L.params[k]=B[k];
+    else if(B[k].verified&&!p.verified&&+p.value===+B[k].value)Object.assign(p,{verified:true,source:p.source||B[k].source,note:p.note||B[k].note,nextCheck:B[k].nextCheck}); }
+  return L; }
 async function libInit(){
-  try{ const c=JSON.parse(localStorage.getItem(LS_CACHE)||'null'); if(c&&c.schema==='tax-params-1'&&c.version>=LIB.version)LIB=c; }catch(_){}
+  try{ const c=JSON.parse(localStorage.getItem(LS_CACHE)||'null'); if(c&&c.schema==='tax-params-1'&&c.version>=LIB.version)LIB=mergeBuiltin(c); }catch(_){}
   const url=localStorage.getItem(LS_URL);
-  if(url){ try{ const r=await fetch(url,{redirect:'follow'}); const d=await r.json(); const L=d.params&&d.params.schema?d.params:d;
+  if(url){ try{ const r=await fetch(url,{redirect:'follow'}); const d=await r.json(); const L=d.params&&d.params.schema?mergeBuiltin(d.params):(d&&d.schema?mergeBuiltin(d):d);
       if(L&&L.schema==='tax-params-1'){ LIB=L; localStorage.setItem(LS_CACHE,JSON.stringify(L)); flashStatus(`✓ 參數庫 v${L.version} 已載入`); }
       else flashStatus('⚠ 雲端參數庫：'+(d.error||'回傳的不是參數檔')+'，暫用快取');
     }catch(err){ flashStatus('⚠ 讀不到雲端參數庫，暫用快取／內建參數'); } }
